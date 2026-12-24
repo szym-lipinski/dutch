@@ -83,17 +83,17 @@ export class DutchGame {
     this.phase = 'idle'; // 'idle' | 'peek' | 'playing' | 'round_over'
     this.turn = 'player'; // 'player' | 'bot'
     // subphase:
-    // 'choose' | 'drawn_deck' | 'take_discard' | 'power_queen' | 'power_queen_view' | 'power_jack'
+    // 'choose' | 'drawn_deck' | 'take_discard' | 'power_queen' | 'power_queen_view' | 'power_jack' | 'post_move'
     this.subphase = 'choose';
     this.slots = {
       player: [],
       bot: [],
     };
-    this.initialPeekIndices = []; // up to 2 player-chosen indices during phase === 'peek'
+    this.initialPeekIndices = [];
     this.drawPile = [];
     this.discardPile = [];
-    this.drawnCard = null; // held card when drawn from deck
-    this.heldDiscardCard = null; // held card when lifted off the discard pile
+    this.drawnCard = null;
+    this.heldDiscardCard = null;
 
     this.dutchCaller = null; // null | 'player' | 'bot'
     this.finalTurnPending = false;
@@ -145,9 +145,6 @@ export class DutchGame {
     return this;
   }
 
-  /**
-   * During `phase === 'peek'`, the player chooses any 2 of their own cards to uncover.
-   */
   selectInitialPeekCard(slotIndex) {
     if (this.phase !== 'peek') return { ok: false, reason: 'not_peek_phase' };
     if (slotIndex < 0 || slotIndex >= this.slots.player.length) {
@@ -189,6 +186,11 @@ export class DutchGame {
     return this.discardPile[this.discardPile.length - 1];
   }
 
+  getRecentDiscards(maxCount = 4) {
+    if (this.discardPile.length === 0) return [];
+    return this.discardPile.slice(-maxCount);
+  }
+
   getHeldCard() {
     if (this.subphase === 'drawn_deck') return this.drawnCard;
     if (this.subphase === 'take_discard') return this.heldDiscardCard;
@@ -220,11 +222,23 @@ export class DutchGame {
     if (this.getActiveCardCount('player') === 0 || this.getActiveCardCount('bot') === 0) {
       return false;
     }
-    // In classic mode, calling DUTCH locks caller's cards from Jack; in Chaos Mode it does NOT!
     if (this.dutchCaller !== null && !this.chaosMode) {
       return false;
     }
     return true;
+  }
+
+  canPlayerDragBurnNow() {
+    if (this.phase !== 'playing') return false;
+    if (!this.getTopDiscard()) return false;
+    if (this.slots.player.length === 0) return false;
+    // Allow burning before your move ('choose'), right after your move ('post_move'),
+    // and even during bot's turn while the discard pile is open!
+    if (this.turn === 'player') {
+      return this.subphase === 'choose' || this.subphase === 'post_move';
+    }
+    // During bot's turn, allow player to burn onto the open discard pile while bot isn't mid-power
+    return this.subphase === 'choose' || this.subphase === 'drawn_deck';
   }
 
   ensureDrawPile() {
@@ -252,19 +266,23 @@ export class DutchGame {
 
   /**
    * Burn / discard a matching card onto the center discard pile.
-   * On match: splices the card out of `slots[side]` so remaining cards smoothly re-center with no hole!
-   * On mismatch: adds 1 penalty card to the end of `slots[side]`.
+   * Player can burn before their move, immediately after their move ('post_move'), or onto an open discard!
    */
   burnCard(side, slotIndex) {
-    if (this.phase !== 'playing' || this.turn !== side) {
-      return { ok: false, reason: 'not_your_turn' };
+    if (this.phase !== 'playing') {
+      return { ok: false, reason: 'not_playing' };
     }
-    // If player had lifted the top discard card, put it back first before burning
-    if (this.subphase === 'take_discard' && this.heldDiscardCard) {
-      this.cancelTakeDiscard(side);
-    }
-    if (this.subphase !== 'choose') {
-      return { ok: false, reason: 'invalid_subphase' };
+    if (side === 'player') {
+      if (this.turn === 'player' && this.subphase === 'take_discard' && this.heldDiscardCard) {
+        this.cancelTakeDiscard('player');
+      }
+      if (!this.canPlayerDragBurnNow()) {
+        return { ok: false, reason: 'invalid_subphase' };
+      }
+    } else {
+      if (this.turn !== 'bot' || (this.subphase !== 'choose' && this.subphase !== 'post_move')) {
+        return { ok: false, reason: 'not_bot_turn' };
+      }
     }
 
     const topDiscard = this.getTopDiscard();
@@ -301,7 +319,6 @@ export class DutchGame {
       };
     }
 
-    // Mismatch -> penalty card appended
     if (side === 'player') this.stats.playerPenalties += 1;
     const penalty = this.givePenaltyCard(side);
     return {
@@ -315,9 +332,6 @@ export class DutchGame {
     };
   }
 
-  /**
-   * Lifts the top discard card into the player's hand (`heldDiscardCard`).
-   */
   pickupFromDiscard(side = 'player') {
     if (this.phase !== 'playing' || this.turn !== side) {
       return { ok: false, reason: 'not_your_turn' };
@@ -434,10 +448,6 @@ export class DutchGame {
     });
   }
 
-  /**
-   * Swaps the top discard card (whether already lifted into `heldDiscardCard` or still on `discardPile`)
-   * with `slots[side][slotIndex]`.
-   */
   swapDiscardWithSlot(side, slotIndex) {
     if (this.phase !== 'playing' || this.turn !== side) {
       return { ok: false, reason: 'not_your_turn' };
@@ -465,7 +475,7 @@ export class DutchGame {
     this.discardPile.push(oldCard);
     if (side === 'player') this.stats.playerSwaps += 1;
 
-    const endRes = this.advanceTurn();
+    const endRes = this.completeMainMove(side);
     return {
       ok: true,
       action: 'swap_discard',
@@ -509,7 +519,7 @@ export class DutchGame {
 
     const lockedNotice =
       discardedCard.power === 'swap' && this.dutchCaller !== null && !this.chaosMode;
-    const endRes = this.advanceTurn();
+    const endRes = this.completeMainMove(side);
     return {
       ok: true,
       ...payload,
@@ -517,6 +527,28 @@ export class DutchGame {
       jackBlockedByDutch: lockedNotice,
       ...endRes,
     };
+  }
+
+  /**
+   * Enters `post_move` window so either the human player or the bot can immediately
+   * burn matching card(s) onto the card they just threw before passing the turn!
+   */
+  completeMainMove(side) {
+    if (this.getTopDiscard() && this.slots[side]?.length > 0) {
+      this.subphase = 'post_move';
+      this.peekedQueenTarget = null;
+      this.jackSelection = { playerIndex: null, botIndex: null };
+      return { roundEnded: false, postMoveWindow: true, nextTurn: side };
+    }
+    return this.advanceTurn();
+  }
+
+  endPostMove(side = this.turn) {
+    if (this.phase !== 'playing') return { ok: false };
+    if (this.turn !== side || this.subphase !== 'post_move') {
+      return { ok: false };
+    }
+    return { ok: true, ...this.advanceTurn() };
   }
 
   useQueenPeek(side, targetSide, targetIndex, { autoAdvance = false } = {}) {
@@ -529,7 +561,7 @@ export class DutchGame {
     }
 
     if (autoAdvance) {
-      const endRes = this.advanceTurn();
+      const endRes = this.completeMainMove(side);
       return {
         ok: true,
         targetSide,
@@ -556,7 +588,7 @@ export class DutchGame {
     }
     const viewed = this.peekedQueenTarget;
     this.peekedQueenTarget = null;
-    const endRes = this.advanceTurn();
+    const endRes = this.completeMainMove(side);
     return { ok: true, viewed, ...endRes };
   }
 
@@ -577,7 +609,7 @@ export class DutchGame {
     this.slots.bot[botIndex] = pCard;
     this.jackSelection = { playerIndex: null, botIndex: null };
 
-    const endRes = this.advanceTurn();
+    const endRes = this.completeMainMove(side);
     return {
       ok: true,
       playerIndex,
@@ -626,7 +658,7 @@ export class DutchGame {
     }
     this.peekedQueenTarget = null;
     this.jackSelection = { playerIndex: null, botIndex: null };
-    const endRes = this.advanceTurn();
+    const endRes = this.completeMainMove(side);
     return { ok: true, skipped: true, ...endRes };
   }
 

@@ -1,7 +1,9 @@
-import { sound } from './audio.js';
-import { BOT_CONFIGS, DutchBot } from './bot.js';
-import { ALLOWED_CARD_COUNTS, DutchGame } from './game.js';
-import { DutchUI } from './ui.js';
+import { sound } from './audio.js?v=4';
+import { BOT_CONFIGS, DutchBot } from './bot.js?v=4';
+import { ALLOWED_CARD_COUNTS, DutchGame } from './game.js?v=4';
+import { DutchUI } from './ui.js?v=4';
+
+const POST_MOVE_BURN_WINDOW_MS = 2250;
 
 class DutchApp {
   constructor() {
@@ -19,6 +21,7 @@ class DutchApp {
     });
     this.bot = new DutchBot(this.difficulty);
     this.botTimer = null;
+    this.postMoveTimer = null;
     this.endModalTimer = null;
     this.nextStarter = 'player';
 
@@ -32,6 +35,8 @@ class DutchApp {
       onSwapDrawnWithSlot: (idx, fromRect) => this.handlePlayerSwapDrawn(idx, fromRect),
       onSwapDiscardWithSlot: (idx, fromRect) => this.handlePlayerSwapFromDiscard(idx, fromRect),
       onBurnSlot: (idx, fromRect) => this.handlePlayerBurn(idx, fromRect),
+      onBurnDragStart: () => this.pauseTimersDuringBurnDrag(),
+      onBurnDragCancel: () => this.resumeTimersAfterBurnDragCancel(),
       onConfirmQueenPeek: () => this.handleConfirmQueenPeek(),
       onSkipPower: () => this.handleSkipPower(),
     });
@@ -41,7 +46,6 @@ class DutchApp {
     this.ui.updateSoundIcon(sound.enabled);
     this.refreshBestScoreLabel();
 
-    // Decorative background deal behind start modal
     this.game.startNewMatch({
       difficulty: this.difficulty,
       matchFormat: this.matchFormat,
@@ -185,8 +189,7 @@ class DutchApp {
       this.ui.showStartModal();
     });
 
-    // Action Bar
-    this.ui.el.btnPeekReady.addEventListener('click', () => this.handleFinishInitialPeek());
+    // Table Corner Buttons
     this.ui.el.btnCallDutch.addEventListener('click', () => this.handlePlayerCallDutch());
     this.ui.el.btnShowSummary.addEventListener('click', () => {
       this.ui.showEndModal(this.game, this.getBestScore());
@@ -220,10 +223,66 @@ class DutchApp {
       clearTimeout(this.botTimer);
       this.botTimer = null;
     }
+    if (this.postMoveTimer) {
+      clearTimeout(this.postMoveTimer);
+      this.postMoveTimer = null;
+    }
     if (this.endModalTimer) {
       clearTimeout(this.endModalTimer);
       this.endModalTimer = null;
     }
+  }
+
+  /**
+   * Pauses post-move / bot timer the instant the player grabs a card to drag-burn it,
+   * so the bot NEVER steals the turn while the player is dragging a card to the center!
+   */
+  pauseTimersDuringBurnDrag() {
+    if (this.postMoveTimer) {
+      clearTimeout(this.postMoveTimer);
+      this.postMoveTimer = null;
+    }
+    if (this.botTimer && this.game.turn === 'bot' && this.game.subphase === 'choose') {
+      clearTimeout(this.botTimer);
+      this.botTimer = null;
+    }
+  }
+
+  resumeTimersAfterBurnDragCancel() {
+    if (this.game.phase !== 'playing') return;
+    if (this.game.turn === 'player' && this.game.subphase === 'post_move') {
+      this.schedulePostMoveEnd(1200);
+    } else if (this.game.turn === 'bot' && !this.botTimer) {
+      this.scheduleBotStep(750);
+    }
+  }
+
+  schedulePostMoveEnd(delayMs = POST_MOVE_BURN_WINDOW_MS) {
+    if (this.postMoveTimer) clearTimeout(this.postMoveTimer);
+    this.postMoveTimer = setTimeout(() => {
+      this.postMoveTimer = null;
+      if (this.ui.isDraggingBurnCard()) {
+        // Player is actively dragging a card to burn -> wait!
+        this.schedulePostMoveEnd(600);
+        return;
+      }
+      if (this.game.phase === 'playing' && this.game.turn === 'player' && this.game.subphase === 'post_move') {
+        const res = this.game.endPostMove();
+        this.ui.render(this.game);
+        this.afterStateTransition(res, 0);
+      }
+    }, delayMs);
+  }
+
+  finishPostMoveImmediately() {
+    if (this.game.phase !== 'playing' || this.game.subphase !== 'post_move') return;
+    if (this.postMoveTimer) {
+      clearTimeout(this.postMoveTimer);
+      this.postMoveTimer = null;
+    }
+    const res = this.game.endPostMove();
+    this.ui.render(this.game);
+    this.afterStateTransition(res, 0);
   }
 
   startFreshMatch() {
@@ -242,8 +301,6 @@ class DutchApp {
       starter: this.nextStarter,
     });
     this.bot.initRoundMemory(this.game);
-    const peekText = this.bot.initialPeekedBotIndices.map((i) => `#${i + 1}`).join(' i ');
-    this.ui.setBotStatus(`Podgląda swoje 2 wybrane karty (${peekText})…`);
     sound.deal();
     this.ui.render(this.game);
     this.ui.animateInitialDeal(this.game);
@@ -255,25 +312,19 @@ class DutchApp {
     this.nextStarter = this.nextStarter === 'player' ? 'bot' : 'player';
     this.game.startRound({ starter: this.nextStarter });
     this.bot.initRoundMemory(this.game);
-    const peekText = this.bot.initialPeekedBotIndices.map((i) => `#${i + 1}`).join(' i ');
-    this.ui.setBotStatus(`Nowa runda — podgląda karty ${peekText}…`);
     sound.deal();
     this.ui.render(this.game);
     this.ui.animateInitialDeal(this.game);
   }
 
   /* =====================================================
-     Player Actions with Clear 3D Flight Animations
+     Player Actions
      ===================================================== */
   handleFinishInitialPeek() {
-    if (!this.game.canFinishInitialPeek()) {
-      this.ui.showToast('Najpierw wybierz 2 swoje karty do odkrycia!');
-      return;
-    }
+    if (!this.game.canFinishInitialPeek()) return;
     const res = this.game.finishInitialPeek();
     if (!res.ok) return;
     sound.hideCards();
-    this.ui.setBotStatus(res.turn === 'bot' ? 'Rozpoczyna pierwszą turę…' : 'Czeka na Twój ruch');
     this.ui.render(this.game);
     this.afterStateTransition();
   }
@@ -285,7 +336,7 @@ class DutchApp {
     if (!res.ok) return;
 
     if (res.reshuffled) {
-      this.ui.showToast('Przetasowano stos odrzuconych w nową talię!');
+      this.ui.showToast('Przetasowano talię');
     }
     sound.draw();
 
@@ -399,9 +450,6 @@ class DutchApp {
     if (res.powerTriggered) {
       sound.powerTrigger();
     } else {
-      if (res.jackBlockedByDutch) {
-        this.ui.showToast('Tryb Klasyczny: karty po zawołaniu DUTCH są chronione przed Waletem!');
-      }
       sound.discard();
     }
 
@@ -436,7 +484,6 @@ class DutchApp {
     this.ui.markArriving('discard', dur - 25, () => this.ui.render(this.game));
     this.ui.render(this.game);
 
-    // 1) Held card flies into player's slot (flipping face-down!)
     this.ui.animate3DFlight({
       from: heldOrigin,
       to: slotRect,
@@ -448,7 +495,6 @@ class DutchApp {
       arcY: -26,
       peakScale: 1.12,
     });
-    // 2) Old card flips 3D from face-down to face-up onto the center discard pile!
     this.ui.animate3DFlight({
       from: slotRect,
       to: this.ui.el.discardPileMount,
@@ -464,9 +510,6 @@ class DutchApp {
     if (res.powerTriggered) {
       sound.powerTrigger();
     } else {
-      if (res.jackBlockedByDutch) {
-        this.ui.showToast('Tryb Klasyczny: karty po zawołaniu DUTCH są chronione przed Waletem!');
-      }
       sound.swapPlayer();
     }
 
@@ -539,7 +582,10 @@ class DutchApp {
     const originRect = fromRect || this.ui.getRect(slotEl);
     const deckRect = this.ui.getRect(this.ui.el.drawPileBtn);
     const res = this.game.burnCard('player', slotIndex);
-    if (!res.ok) return;
+    if (!res.ok) {
+      this.resumeTimersAfterBurnDragCancel();
+      return;
+    }
 
     if (res.matched) {
       this.bot.observePlayerEvent({ type: 'player_burn_success', slotIndex });
@@ -558,11 +604,18 @@ class DutchApp {
         peakScale: 1.2,
       });
       sound.burnSuccess();
-      this.ui.showToast(
-        `Zrzucono ${res.burnedCard.rank}${res.burnedCard.symbol}! Masz teraz ${this.game.slots.player.length} ${this.ui.pluralCards(this.game.slots.player.length)}.`
-      );
+
       if (res.roundEnded) {
+        this.clearTimers();
         setTimeout(() => this.onRoundFinished(), dur);
+        return;
+      }
+
+      // Reset post-move window if burning right after own move so player can throw another matching card!
+      if (this.game.turn === 'player' && this.game.subphase === 'post_move') {
+        this.schedulePostMoveEnd(POST_MOVE_BURN_WINDOW_MS);
+      } else if (this.game.turn === 'bot' && !this.botTimer) {
+        this.scheduleBotStep(900);
       }
     } else {
       this.bot.observePlayerEvent({
@@ -581,11 +634,8 @@ class DutchApp {
         });
       }
 
-      this.ui.showToast(
-        `Pomyłka! To była karta ${res.wrongCard.rank}${res.wrongCard.symbol} (nie ${res.targetRank}) — dobierasz +1 kartę karną!`,
-        2900
-      );
-      this.ui.showTemporaryWrongReveal('player', slotIndex, res.wrongCard, 1400, () => {
+      this.ui.showToast('Pomyłka — +1 karta karna', 1900);
+      this.ui.showTemporaryWrongReveal('player', slotIndex, res.wrongCard, 1300, () => {
         this.ui.render(this.game);
       });
       this.ui.render(this.game);
@@ -605,6 +655,12 @@ class DutchApp {
           });
         }
       }
+
+      if (this.game.turn === 'player' && this.game.subphase === 'post_move') {
+        this.schedulePostMoveEnd(1800);
+      } else if (this.game.turn === 'bot' && !this.botTimer) {
+        this.scheduleBotStep(1300);
+      }
     }
   }
 
@@ -615,17 +671,11 @@ class DutchApp {
 
     sound.dutchSlam();
     this.ui.triggerDutchSlam('player', this.game.chaosMode);
-    this.ui.setBotStatus(
-      this.game.chaosMode
-        ? '🔥 Chaos: ostatnia tura bota (Walet nie jest zablokowany!)'
-        : 'Ostatnia tura bota po Twoim DUTCH!'
-    );
     this.ui.render(this.game);
     this.scheduleBotStep(1450);
   }
 
   handleSlotClick(side, idx) {
-    // 1) Initial 2-card peek selection!
     if (this.game.phase === 'peek') {
       if (side !== 'player') return;
       const res = this.game.selectInitialPeekCard(idx);
@@ -639,13 +689,6 @@ class DutchApp {
     if (this.game.phase !== 'playing' || this.game.turn !== 'player') return;
     const sub = this.game.subphase;
 
-    if (side === 'player' && sub === 'choose') {
-      this.ui.showToast(
-        'Przeciągnij swoją kartę na środek, aby ją zrzucić — albo najpierw dobierz kartę ze stołu!'
-      );
-      return;
-    }
-
     if (side === 'player' && sub === 'drawn_deck') {
       this.handlePlayerSwapDrawn(idx);
       return;
@@ -656,15 +699,18 @@ class DutchApp {
       return;
     }
 
+    // Dedicated Queen Peek Animation (`Q`): lifts card from slot to magnified center view!
     if (sub === 'power_queen') {
       const res = this.game.useQueenPeek('player', side, idx, { autoAdvance: false });
       if (res.ok) {
         sound.peek();
         this.ui.render(this.game);
+        this.ui.animatePlayerQueenOpen(side, idx, res.card);
       }
       return;
     }
 
+    // Dedicated Jack Orbit Swap Animation (`J`): wide curved 3D swap!
     if (sub === 'power_jack') {
       const prevSel = { ...this.game.jackSelection };
       const pIdxPreview = side === 'player' ? idx : prevSel.playerIndex;
@@ -681,39 +727,19 @@ class DutchApp {
       if (res.completedSwap) {
         const pIdx = res.playerIndex;
         const bIdx = res.botIndex;
-        const dur = 640;
+        const dur = 1280;
 
         this.ui.markArriving(`player:${pIdx}`, dur - 25, () => {
-          this.ui.flashSlot('player', pIdx, 'flash-gold', 700);
+          this.ui.flashSlot('player', pIdx, 'flash-gold', 780);
           this.ui.render(this.game);
         });
         this.ui.markArriving(`bot:${bIdx}`, dur - 25, () => {
-          this.ui.flashSlot('bot', bIdx, 'flash-blue', 700);
+          this.ui.flashSlot('bot', bIdx, 'flash-blue', 780);
           this.ui.render(this.game);
         });
         this.ui.render(this.game);
 
-        this.ui.animate3DFlight({
-          from: pRect,
-          to: bRect,
-          backColor: 'red',
-          startFace: 'back',
-          endFace: 'back',
-          durationMs: dur,
-          arcY: -32,
-          peakScale: 1.18,
-        });
-        this.ui.animate3DFlight({
-          from: bRect,
-          to: pRect,
-          backColor: 'blue',
-          startFace: 'back',
-          endFace: 'back',
-          durationMs: dur,
-          arcY: 32,
-          peakScale: 1.18,
-          isBot: true,
-        });
+        this.ui.animateJackSwap(pRect, bRect, { isBot: false });
 
         this.bot.observePlayerEvent({
           type: 'jack_swap',
@@ -721,7 +747,6 @@ class DutchApp {
           botIndex: bIdx,
         });
         sound.blindSwap();
-        this.ui.showToast(`Zamieniono Twoją kartę #${pIdx + 1} z kartą bota #${bIdx + 1}!`);
         this.afterStateTransition(res, dur);
       } else {
         sound.draw();
@@ -735,25 +760,38 @@ class DutchApp {
     const res = this.game.confirmQueenPeek('player');
     if (!res.ok) return;
     sound.hideCards();
+
+    const dur = this.ui.animatePlayerQueenClose(res.viewed, () => {
+      this.ui.flashSlot(res.viewed.side, res.viewed.index, 'flash-gold', 560);
+      this.ui.render(this.game);
+    });
     this.ui.render(this.game);
-    this.afterStateTransition(res);
+    this.afterStateTransition(res, dur);
   }
 
   handleSkipPower() {
     const res = this.game.skipPower('player');
     if (!res.ok) return;
     sound.hideCards();
-    this.ui.showToast('Pominięto moc specjalną');
     this.ui.render(this.game);
     this.afterStateTransition(res);
   }
 
   /* =====================================================
-     Turn Transitions & Expressive 3D Bot Animations
+     Turn Transitions, Post-Move Burn Window & Bot Execution
      ===================================================== */
   afterStateTransition(res = {}, extraAnimWaitMs = 0) {
     if (this.game.phase === 'round_over' || res.roundEnded) {
       setTimeout(() => this.onRoundFinished(), Math.max(0, extraAnimWaitMs));
+      return;
+    }
+
+    if (
+      this.game.phase === 'playing' &&
+      this.game.turn === 'player' &&
+      (this.game.subphase === 'post_move' || res.postMoveWindow)
+    ) {
+      this.schedulePostMoveEnd(POST_MOVE_BURN_WINDOW_MS + Math.round(extraAnimWaitMs * 0.65));
       return;
     }
 
@@ -767,6 +805,10 @@ class DutchApp {
     if (this.botTimer) clearTimeout(this.botTimer);
     this.botTimer = setTimeout(() => {
       this.botTimer = null;
+      if (this.ui.isDraggingBurnCard()) {
+        this.scheduleBotStep(600);
+        return;
+      }
       this.runBotStep();
     }, delayMs);
   }
@@ -801,10 +843,6 @@ class DutchApp {
           isBot: true,
         });
         sound.burnSuccess();
-        this.ui.setBotStatus(
-          `Zrzucił pasującą kartę (${card.rank}${card.symbol}) — zostało mu ${this.game.slots.bot.length}!`
-        );
-        this.ui.showToast(`Bot zrzucił ${card.rank}${card.symbol} na środek!`);
       } else {
         this.ui.render(this.game);
       }
@@ -821,11 +859,6 @@ class DutchApp {
       this.bot.executeStep(this.game, step);
       sound.dutchSlam();
       this.ui.triggerDutchSlam('bot', this.game.chaosMode);
-      this.ui.setBotStatus(
-        this.game.chaosMode
-          ? '🔥 Zawołał DUTCH w Chaosie! Masz ostatnią turę (Walet działa!).'
-          : 'Zawołał DUTCH! Masz jedną ostatnią turę.'
-      );
       this.ui.render(this.game);
       return;
     }
@@ -871,11 +904,6 @@ class DutchApp {
       });
 
       sound.botMove();
-      if (res.ok) {
-        this.ui.setBotStatus(
-          `Zabrał ze stosu ${res.takenCard.rank}${res.takenCard.symbol} na slot #${step.slotIndex + 1} i wyrzucił ${res.discardedCard.rank}${res.discardedCard.symbol}`
-        );
-      }
       this.afterBotAction(res, cfg, dur);
       return;
     }
@@ -892,7 +920,6 @@ class DutchApp {
       }
 
       const dur = 520;
-      this.ui.setBotStatus('Dobrał kartę z talii do ręki…');
       this.ui.markArriving('held', dur - 25, () => this.ui.render(this.game));
       this.ui.render(this.game);
       this.ui.animate3DFlight({
@@ -906,7 +933,7 @@ class DutchApp {
         peakScale: 1.16,
         isBot: true,
       });
-      this.scheduleBotStep(cfg.stepDelayMs + 220);
+      this.scheduleBotStep(cfg.stepDelayMs + 240);
       return;
     }
 
@@ -924,7 +951,6 @@ class DutchApp {
       this.ui.markArriving('discard', dur - 25, () => this.ui.render(this.game));
       this.ui.render(this.game);
 
-      // Held card flies up into bot's slot
       this.ui.animate3DFlight({
         from: heldRect,
         to: slotRect,
@@ -936,7 +962,6 @@ class DutchApp {
         peakScale: 1.18,
         isBot: true,
       });
-      // Displaced card flips 3D face-up onto center discard pile!
       this.ui.animate3DFlight({
         from: slotRect,
         to: this.ui.el.discardPileMount,
@@ -951,11 +976,6 @@ class DutchApp {
       });
 
       sound.botMove();
-      if (res.ok) {
-        this.ui.setBotStatus(
-          `Włożył dobraną kartę na slot #${step.slotIndex + 1} i wyrzucił ${res.discardedCard.rank}${res.discardedCard.symbol}`
-        );
-      }
       this.afterBotAction(res, cfg, dur);
       return;
     }
@@ -982,35 +1002,28 @@ class DutchApp {
       });
 
       sound.discard();
-      if (res.ok) {
-        this.ui.setBotStatus(
-          `Odrzucił dobraną kartę na środek: ${res.discardedCard.rank}${res.discardedCard.symbol}`
-        );
-      }
       this.afterBotAction(res, cfg, dur);
       return;
     }
 
+    // Dedicated Bot Queen Peek Animation (`Q`): lifts & tilts card toward bot with eye beacon!
     if (step.type === 'queen_peek') {
       const { res } = this.bot.executeStep(this.game, step);
-      this.ui.flashSlot(step.targetSide, step.targetIndex, 'flash-blue', 860);
       sound.peek();
-      const targetMsg =
-        step.targetSide === 'bot'
-          ? `swoją kartę #${step.targetIndex + 1}`
-          : `Twoją kartę #${step.targetIndex + 1}`;
-      this.ui.setBotStatus(`👁 Moc Damy — podejrzał ${targetMsg}`);
-      this.ui.showToast(`Bot użył Damy i podejrzał ${targetMsg}!`);
+      const dur = this.ui.animateBotQueenPeek(step.targetSide, step.targetIndex, () => {
+        this.ui.render(this.game);
+      });
       this.ui.render(this.game);
-      this.afterBotAction(res, cfg, 350);
+      this.afterBotAction(res, cfg, dur);
       return;
     }
 
+    // Dedicated Bot Jack Swap Animation (`J`): wide curved 3D orbit swap!
     if (step.type === 'jack_swap') {
       const pRect = this.ui.getRect(this.ui.getSlotElement('player', step.playerIndex));
       const bRect = this.ui.getRect(this.ui.getSlotElement('bot', step.botIndex));
       const { res } = this.bot.executeStep(this.game, step);
-      const dur = 700;
+      const dur = 1280;
 
       this.ui.markArriving(`player:${step.playerIndex}`, dur - 25, () => {
         this.ui.flashSlot('player', step.playerIndex, 'flash-gold', 850);
@@ -1022,42 +1035,23 @@ class DutchApp {
       });
       this.ui.render(this.game);
 
-      this.ui.animate3DFlight({
-        from: pRect,
-        to: bRect,
-        backColor: 'red',
-        startFace: 'back',
-        endFace: 'back',
-        durationMs: dur,
-        arcY: -36,
-        peakScale: 1.22,
-        isBot: true,
-      });
-      this.ui.animate3DFlight({
-        from: bRect,
-        to: pRect,
-        backColor: 'blue',
-        startFace: 'back',
-        endFace: 'back',
-        durationMs: dur,
-        arcY: 36,
-        peakScale: 1.22,
-        isBot: true,
-      });
-
+      this.ui.animateJackSwap(pRect, bRect, { isBot: true });
       sound.blindSwap();
-      const msg = `⇄ Bot użył Waleta: zamienił swój slot #${step.botIndex + 1} z Twoją kartą #${step.playerIndex + 1}!`;
-      this.ui.setBotStatus(
-        `⇄ Zamienił Waletem swoją kartę #${step.botIndex + 1} z Twoją #${step.playerIndex + 1}`
-      );
-      this.ui.showToast(msg, 3000);
       this.afterBotAction(res, cfg, dur);
+      return;
+    }
+
+    if (step.type === 'end_post_move') {
+      const { res } = this.bot.executeStep(this.game, step);
+      this.ui.render(this.game);
+      if (this.game.phase === 'round_over' || res?.roundEnded) {
+        this.onRoundFinished();
+      }
       return;
     }
 
     if (step.type === 'skip_power') {
       const { res } = this.bot.executeStep(this.game, step);
-      this.ui.setBotStatus('Pominął moc specjalną');
       this.ui.render(this.game);
       this.afterBotAction(res, cfg, 200);
     }
@@ -1069,6 +1063,17 @@ class DutchApp {
       return;
     }
     if (this.game.turn === 'bot') {
+      // If bot is in `post_move` and has NO follow-up burn combo, pass turn immediately once animation lands!
+      if (this.game.subphase === 'post_move') {
+        const peekNext = this.bot.decideNextStep(this.game);
+        if (peekNext?.type === 'end_post_move') {
+          this.scheduleBotStep(Math.max(80, animMs + 40));
+          return;
+        }
+        // Bot HAS a post-move burn combo! Give a crisp beat after landing so player sees the combo!
+        this.scheduleBotStep(Math.max(640, animMs + 220));
+        return;
+      }
       this.scheduleBotStep(Math.max(cfg.stepDelayMs, animMs + 220));
     }
   }
@@ -1088,7 +1093,6 @@ class DutchApp {
       sound.peek();
     }
 
-    this.ui.setBotStatus(`Koniec rozdania — karty bota: ${res.botRaw} pkt`);
     this.ui.render(this.game);
 
     this.endModalTimer = setTimeout(() => {
@@ -1100,7 +1104,7 @@ class DutchApp {
   }
 
   /* =====================================================
-     Keyboard Controls
+     Keyboard Shortcuts (quiet, optional for desktop)
      ===================================================== */
   handleKeyDown(e) {
     if (!this.ui.el.rulesOverlay.classList.contains('hidden')) {
@@ -1154,6 +1158,14 @@ class DutchApp {
 
     if (this.game.phase !== 'playing' || this.game.turn !== 'player') return;
 
+    if (this.game.subphase === 'post_move') {
+      if (e.key === ' ') {
+        e.preventDefault();
+        this.finishPostMoveImmediately();
+      }
+      return;
+    }
+
     const key = e.key.toLowerCase();
 
     if (key >= '1' && key <= '9') {
@@ -1191,7 +1203,9 @@ class DutchApp {
 
     if (e.key === 'Escape') {
       e.preventDefault();
-      if (this.game.subphase === 'take_discard') {
+      if (this.game.subphase === 'power_queen_view') {
+        this.handleConfirmQueenPeek();
+      } else if (this.game.subphase === 'take_discard') {
         this.handleCancelHeldDiscard();
       } else if (
         this.game.subphase === 'power_queen' ||

@@ -3,25 +3,36 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>dutch — turowa gra karciana pamięci i blefu</title>
+    <title>dutch — gra karciana</title>
     <meta
       name="description"
-      content="dutch to klasyczna, turowa przeglądarkowa gra karciana pamięci i taktyki: zdobądź jak najmniej punktów, wykorzystuj moce Dam i Waletów i zawołaj DUTCH!"
+      content="dutch to turowa przeglądarkowa gra karciana pamięci, taktyki i blefu."
     />
     <link
       rel="icon"
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='10' y='4' width='44' height='56' rx='6' fill='%23fdfbf6' stroke='%23c8a45a' stroke-width='3'/%3E%3Ctext x='32' y='43' font-family='Georgia,serif' font-size='32' font-weight='700' text-anchor='middle' fill='%23be1e2d'%3EK%E2%99%A5%3C/text%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="./style.css" />
+    <link rel="stylesheet" href="./style.css?v=4" />
   </head>
   <body data-card-count="4">
     <div id="fx-layer" class="fx-layer" aria-hidden="true"></div>
 
+    <!-- Dedicated Magnified Queen Peek Overlay (card lifts from its slot to center!) -->
+    <div id="queen-peek-overlay" class="queen-peek-overlay hidden" role="dialog" aria-label="Podgląd karty">
+      <div class="queen-peek-backdrop"></div>
+      <div class="queen-peek-center">
+        <div id="queen-peek-mount" class="queen-peek-mount"></div>
+        <button id="btn-queen-close" class="btn btn-gold btn-sm" type="button">
+          Gotowe
+        </button>
+      </div>
+    </div>
+
     <div id="dutch-banner" class="dutch-banner hidden" role="status" aria-live="assertive">
       <div class="dutch-shockwave" aria-hidden="true"></div>
       <div class="dutch-plaque">
-        <span id="dutch-banner-sub" class="dutch-sub">OSTATNIA TURA RYWALA</span>
+        <span id="dutch-banner-sub" class="dutch-sub">OSTATNIA TURA</span>
         <span class="dutch-word">DUTCH!</span>
       </div>
     </div>
@@ -67,7 +78,7 @@
             </text>
           </svg>
           <span class="brand-name">dutch</span>
-          <span id="chaos-topbar-badge" class="chaos-pill hidden" title="Wariant Chaosu: DUTCH nie blokuje Waleta!">
+          <span id="chaos-topbar-badge" class="chaos-pill hidden" title="Wariant Chaosu">
             🔥 Chaos
           </span>
         </div>
@@ -75,14 +86,12 @@
         <div class="scoreboard" aria-live="polite">
           <div id="pill-player" class="score-pill score-player">
             <span id="player-score-label" class="score-label">Ty</span>
-            <strong id="player-score">4 karty</strong>
+            <strong id="player-score">4</strong>
           </div>
-          <div class="turn-pill" id="turn-indicator" title="Aktualny etap rozgrywki">
-            Rozdanie
-          </div>
+          <div class="turn-pill" id="turn-indicator">Twoja tura</div>
           <div id="pill-bot" class="score-pill score-bot">
             <span id="opponent-score-label" class="score-label">Bot</span>
-            <strong id="bot-score">4 karty</strong>
+            <strong id="bot-score">4</strong>
           </div>
         </div>
 
@@ -91,7 +100,7 @@
             id="btn-sound"
             class="icon-btn"
             type="button"
-            title="Wycisz dźwięk"
+            title="Dźwięk"
             aria-label="Przełącz dźwięk"
           >
             <svg
@@ -106,8 +115,7 @@
               aria-hidden="true"
             >
               <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
-              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
-              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
             </svg>
           </button>
           <button id="btn-rules" class="text-btn" type="button">Zasady</button>
@@ -116,137 +124,85 @@
       </header>
 
       <main class="board" id="board">
-        <!-- Bot / Opponent Zone -->
+        <!-- Bot Zone (clean, no status narration) -->
         <section class="zone bot-zone" aria-label="Karty przeciwnika">
           <div class="zone-header">
             <div class="zone-title">
               <span class="dot dot-bot"></span>
               <span id="opponent-zone-name">Bot</span>
               <span id="bot-difficulty-badge" class="pill-tag">Średni</span>
-              <span id="bot-dutch-tag" class="dutch-lock-tag hidden">🔒 DUTCH!</span>
+              <span id="bot-dutch-tag" class="dutch-lock-tag hidden">DUTCH!</span>
             </div>
-            <div id="bot-status" class="bot-status" aria-live="polite">Gotowy do gry</div>
           </div>
           <div id="bot-slots" class="slots-row bot-slots-row"></div>
         </section>
 
-        <!-- Center Table Zone -->
-        <section class="zone table-zone" aria-label="Środek stołu">
-          <div class="table-surface" id="table-surface">
-            <div class="table-header-line">
-              <div class="table-meta-left">
-                <span id="table-caption" class="table-caption">Stół · Runda 1</span>
-                <div class="legend-strip" aria-label="Ściąga wartości kart">
-                  <span class="legend-chip legend-gold" title="Król Kier i Król Karo = 0 punktów">
-                    K♥♦ <strong>0</strong>
-                  </span>
-                  <span class="legend-chip" title="As = 1 punkt, karty 2–10 = wartość z karty">
-                    A=<strong>1</strong> · 2–10
-                  </span>
-                  <span class="legend-chip legend-power" title="Walet = 11 pkt · Moc: zamiana kart w ciemno">
-                    J=<strong>11</strong> ⇄
-                  </span>
-                  <span class="legend-chip legend-power" title="Dama = 12 pkt · Moc: podgląd 1 zakrytej karty">
-                    Q=<strong>12</strong> 👁
-                  </span>
-                  <span class="legend-chip legend-bad" title="Król Pik i Król Trefl = 13 punktów">
-                    K♠♣ <strong>13</strong>
-                  </span>
-                </div>
-              </div>
+        <!-- Center Casino Table Zone -->
+        <section class="zone table-zone" aria-label="Stół">
+          <div class="casino-rail">
+            <div class="table-surface" id="table-surface">
               <span id="toast-banner" class="toast-banner" role="status" aria-live="polite"></span>
-            </div>
 
-            <!-- Prominent Power / Peek Callout Banner -->
-            <div id="stage-callout" class="stage-callout hidden" role="status" aria-live="polite">
-              <div class="stage-callout-text">
+              <!-- Minimal prompt bar ONLY during initial 2-card selection or Q/J powers -->
+              <div id="stage-callout" class="stage-callout hidden" role="status" aria-live="polite">
                 <strong id="stage-callout-title">Możesz podejrzeć jedną kartę</strong>
-                <span id="stage-callout-sub">Kliknij wybraną zakrytą kartę na stole</span>
+                <div class="stage-callout-actions" id="stage-callout-actions"></div>
               </div>
-              <div class="stage-callout-actions" id="stage-callout-actions"></div>
-            </div>
 
-            <div class="center-arena">
-              <!-- Center 2 Table Piles: Stockpile + Discard -->
-              <div class="center-piles" id="center-piles">
-                <!-- Draw Pile -->
-                <div class="center-slot-wrap">
-                  <button
-                    id="draw-pile-btn"
-                    class="deck-pile-btn"
-                    type="button"
-                    aria-label="Dobierz kartę z talii"
-                  >
-                    <div class="deck-layers">
-                      <div class="deck-back-layer"></div>
-                      <div class="deck-back-layer"></div>
-                      <div class="deck-back-layer top">
-                        <span class="deck-emblem">♦</span>
+              <div class="center-arena">
+                <div class="center-piles" id="center-piles">
+                  <!-- Stockpile (Talia) -->
+                  <div class="center-slot-wrap">
+                    <button
+                      id="draw-pile-btn"
+                      class="deck-pile-btn"
+                      type="button"
+                      aria-label="Talia"
+                    >
+                      <div class="deck-layers">
+                        <div class="deck-back-layer"></div>
+                        <div class="deck-back-layer"></div>
+                        <div class="deck-back-layer"></div>
+                        <div class="deck-back-layer top" id="deck-top-back"></div>
                       </div>
-                    </div>
-                    <span id="draw-count-badge" class="pile-count-badge">43</span>
-                  </button>
-                  <span class="center-slot-caption" id="draw-pile-caption">Talia (D)</span>
-                </div>
+                      <span id="draw-count-badge" class="pile-count-badge">43</span>
+                    </button>
+                  </div>
 
-                <!-- Discard Pile (also drop-target when dragging a face-down card to burn!) -->
-                <div class="center-slot-wrap discard-slot-wrap" id="discard-drop-zone">
-                  <div id="discard-pile-mount" class="discard-pile-mount"></div>
-                  <span id="discard-pile-caption" class="center-slot-caption">Odrzucone</span>
-                  <div id="burn-drop-hint" class="burn-drop-hint hidden">
-                    Upuść, aby zrzucić!
+                  <!-- Layered Discard Pile (also drop-target when dragging a card to burn!) -->
+                  <div class="center-slot-wrap discard-slot-wrap" id="discard-drop-zone">
+                    <div id="discard-pile-mount" class="discard-pile-mount"></div>
                   </div>
                 </div>
-              </div>
 
-              <!-- Elevated Foreground "In-Hand" Stage (when player or bot picks up a card!) -->
-              <div id="held-card-stage" class="held-card-stage hidden" aria-live="polite">
-                <div class="held-halo" aria-hidden="true"></div>
-                <div id="held-eyebrow" class="held-eyebrow">✋ Trzymasz w ręku</div>
-                <div class="held-main-row">
+                <!-- Clean Floating "In-Hand" Card (oversized, tilted, no bulky text box!) -->
+                <div id="held-card-stage" class="held-card-stage hidden" aria-live="polite">
                   <div id="held-card-mount" class="held-card-mount"></div>
-                  <div class="held-side-panel">
-                    <div id="held-desc" class="held-desc">
-                      Kliknij lub przeciągnij na swoją kartę poniżej, aby wymienić
-                    </div>
-                    <div id="held-actions" class="held-actions"></div>
-                  </div>
+                  <div id="held-actions" class="held-actions"></div>
                 </div>
               </div>
-            </div>
 
-            <div class="action-bar" id="action-bar">
-              <div class="selection-readout" id="action-prompt">
-                Wybierz 2 swoje karty, które chcesz odkryć na początku rundy
-              </div>
-              <div class="action-buttons" id="action-buttons">
-                <button id="btn-peek-ready" class="btn btn-gold btn-sm hidden" type="button">
-                  Zapamiętałem — graj! <span class="kbd">Spacja</span>
-                </button>
-
+              <!-- Sleek floating corner controls on the table (DUTCH! / Summary) -->
+              <div class="table-corner-controls">
                 <button id="btn-call-dutch" class="btn btn-dutch btn-sm hidden" type="button">
-                  DUTCH! <span class="kbd">C</span>
+                  DUTCH!
                 </button>
-
                 <button id="btn-show-summary" class="btn btn-gold btn-sm hidden" type="button">
-                  Podsumowanie rundy <span class="kbd">Spacja</span>
+                  Wynik rundy
                 </button>
               </div>
             </div>
           </div>
         </section>
 
-        <!-- Player Zone -->
-        <section class="zone player-zone" aria-label="Twoje karty">
+        <!-- Player Zone (clean, centered cards) -->
+        <section class="zone player-zone" id="player-zone" aria-label="Twoje karty">
           <div class="zone-header player-zone-header">
             <div class="zone-title">
               <span class="dot dot-player"></span>
-              <span id="player-zone-name">Twoje karty</span>
-              <span id="player-dutch-tag" class="dutch-lock-tag is-player hidden">🔒 DUTCH!</span>
+              <span id="player-zone-name">Ty</span>
+              <span id="player-dutch-tag" class="dutch-lock-tag is-player hidden">DUTCH!</span>
             </div>
-            <span id="player-hint" class="subtle-hint">
-              Przeciągnij swoją kartę na środek, aby zrzucić parę · klawisze 1–8
-            </span>
           </div>
           <div id="player-slots" class="slots-row player-slots-row"></div>
         </section>
@@ -308,12 +264,11 @@
           <h1>dutch</h1>
         </div>
         <p class="hero-subtitle">
-          Turowa gra karciana pamięci, taktyki i blefu — zbierz jak najmniej punktów i zawołaj
-          <strong>DUTCH!</strong>
+          Zbierz jak najmniej punktów na zakrytych kartach i zawołaj <strong>DUTCH!</strong>
         </p>
 
         <div class="difficulty-block">
-          <div class="difficulty-label">Liczba kart na gracza</div>
+          <div class="difficulty-label">Liczba kart</div>
           <div
             class="counts-grid"
             id="start-count-grid"
@@ -326,7 +281,7 @@
             </button>
             <button type="button" class="diff-btn" data-count="5">
               <strong>5 kart</strong>
-              <span>Więcej pamięci</span>
+              <span>Średni układ</span>
             </button>
             <button type="button" class="diff-btn" data-count="6">
               <strong>6 kart</strong>
@@ -340,7 +295,7 @@
         </div>
 
         <div class="difficulty-block">
-          <div class="difficulty-label">Poziom trudności bota</div>
+          <div class="difficulty-label">Poziom bota</div>
           <div
             class="difficulty-grid"
             id="start-difficulty-grid"
@@ -409,7 +364,7 @@
         </div>
 
         <div class="modal-footer-meta">
-          <span id="best-score-label">Gra turowa (bez presji czasu) · Tryb Online w kolejnym kroku</span>
+          <span id="best-score-label"></span>
         </div>
       </div>
     </div>
@@ -426,41 +381,35 @@
         <div class="rules-content">
           <p>
             Celem gry jest zakończenie rozdania z <strong>jak najmniejszą sumą punktów</strong> na
-            swoich zakrytych kartach. Przed startem wybierasz układ na <strong>4, 5, 6 lub 8 kart</strong>.
+            swoich zakrytych kartach.
           </p>
           <h3>Wartości kart i moce specjalne</h3>
           <ul>
-            <li><strong>Król Czerwony (K♥, K♦) — 0 pkt</strong> (najlepsza karta w grze!).</li>
+            <li><strong>Król Czerwony (K♥, K♦) — 0 pkt</strong></li>
             <li><strong>As (A) — 1 pkt</strong> · Karty <strong>2–10</strong> zgodnie z numerem.</li>
             <li>
-              <strong>Walet (J) — 11 pkt</strong> · <em>Moc przy odrzuceniu w turze z talii:</em>
-              <strong>Zamiana w ciemno</strong> jednej Twojej karty z jedną kartą rywala.
+              <strong>Walet (J) — 11 pkt</strong> · <em>Moc:</em> zamiana w ciemno jednej swojej karty
+              z kartą przeciwnika.
             </li>
             <li>
-              <strong>Dama (Q) — 12 pkt</strong> · <em>Moc przy odrzuceniu w turze z talii:</em>
-              <strong>Podgląd</strong> jednej wybranej zakrytej karty na stole.
+              <strong>Dama (Q) — 12 pkt</strong> · <em>Moc:</em> podgląd jednej wybranej zakrytej karty.
             </li>
-            <li><strong>Król Czarny (K♠, K♣) — 13 pkt</strong> (najcięższa karta).</li>
+            <li><strong>Król Czarny (K♠, K♣) — 13 pkt</strong></li>
           </ul>
           <h3>Przebieg rozgrywki</h3>
           <ul>
             <li>
-              <strong>Początkowy podgląd:</strong> na starcie sam wybierasz <strong>dowolne 2 swoje karty</strong>,
-              które chcesz odkryć i zapamiętać.
+              <strong>Start rundy:</strong> wybierasz <strong>dowolne 2 swoje karty</strong>, które
+              chcesz odkryć i zapamiętać.
             </li>
             <li>
-              <strong>Zrzucanie kart:</strong> gdy na środku leży karta o tej samej figurze co jedna z Twoich
-              zakrytych kart, po prostu <strong>przeciągnij swoją kartę na środek</strong>! Po udanym zrzucie
-              pozostałe karty automatycznie się środkują (pomyłka daje <strong>+1 kartę karną</strong>).
+              <strong>Zrzucanie kart:</strong> przed swoim ruchem <strong>lub od razu po swoim ruchu</strong>
+              przeciągnij pasującą zakrytą kartę na środek, aby się jej pozbyć (pomyłka daje +1 kartę karną).
             </li>
             <li>
-              <strong>Dobieranie i trzymanie w ręku:</strong> kliknij talię (lub stos odrzuconych), aby
-              wziąć kartę do ręki, a potem kliknij lub przeciągnij ją na wybraną swoją kartę, by wymienić.
-            </li>
-            <li>
-              <strong>„DUTCH!” i Wariant Chaosu 🔥:</strong> zawołanie <strong>DUTCH!</strong> daje rywalowi
-              ostatnią turę. W trybie <em>Klasycznym</em> Twoje karty są chronione przed Waletem; w wariancie
-              <strong>Chaos 🔥</strong> nawet po zawołaniu DUTCH rywal nadal może zamienić Ci kartę Waletem!
+              <strong>„DUTCH!” i Chaos 🔥:</strong> zawołanie <strong>DUTCH!</strong> daje rywalowi
+              ostatnią turę. W trybie <em>Klasycznym</em> Twoje karty są chronione przed Waletem; w trybie
+              <strong>🔥 Chaos</strong> Walet działa nawet po zawołaniu DUTCH!
             </li>
           </ul>
         </div>
@@ -472,7 +421,7 @@
     <div id="end-overlay" class="modal-backdrop hidden">
       <div class="modal-card end-card">
         <div id="end-emoji" class="end-emblem" aria-hidden="true">♛</div>
-        <h2 id="end-title">Wygrałeś rozdanie!</h2>
+        <h2 id="end-title">Wygrałeś!</h2>
         <p id="end-subtitle" class="hero-subtitle"></p>
 
         <div class="reveal-summary" id="reveal-summary"></div>
@@ -505,13 +454,13 @@
               Pokaż stół
             </button>
             <button id="btn-back-menu" class="btn btn-ghost" type="button">
-              Wróć do menu
+              Menu
             </button>
           </div>
         </div>
       </div>
     </div>
 
-    <script type="module" src="./src/main.js"></script>
+    <script type="module" src="./src/main.js?v=4"></script>
   </body>
 </html>
