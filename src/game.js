@@ -1,0 +1,728 @@
+export const SUITS = [
+  { key: 'spades', symbol: '♠', label: 'pik', color: 'dark' },
+  { key: 'hearts', symbol: '♥', label: 'kier', color: 'red' },
+  { key: 'diamonds', symbol: '♦', label: 'karo', color: 'red' },
+  { key: 'clubs', symbol: '♣', label: 'trefl', color: 'dark' },
+];
+
+export const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+
+export const ALLOWED_CARD_COUNTS = [4, 5, 6, 8];
+export const FAILED_DUTCH_PENALTY = 5;
+export const MATCH_TARGET_POINTS = 50;
+
+export function getCardPoints(rank, color) {
+  if (rank === 'K') return color === 'red' ? 0 : 13;
+  if (rank === 'A') return 1;
+  if (rank === 'J') return 11;
+  if (rank === 'Q') return 12;
+  return Number(rank);
+}
+
+export function getCardPower(rank) {
+  if (rank === 'Q') return 'peek';
+  if (rank === 'J') return 'swap';
+  return null;
+}
+
+export function createDeck() {
+  const deck = [];
+  for (const suit of SUITS) {
+    for (const rank of RANKS) {
+      deck.push({
+        id: `${rank}_${suit.key}`,
+        rank,
+        suit: suit.key,
+        symbol: suit.symbol,
+        suitLabel: suit.label,
+        color: suit.color,
+        points: getCardPoints(rank, suit.color),
+        power: getCardPower(rank),
+      });
+    }
+  }
+  return deck;
+}
+
+export function shuffle(array, rng = Math.random) {
+  const arr = [...array];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+export function otherSide(side) {
+  return side === 'player' ? 'bot' : 'player';
+}
+
+export class DutchGame {
+  constructor({
+    difficulty = 'medium',
+    matchFormat = 'single',
+    cardCount = 4,
+    chaosMode = false,
+    rng = Math.random,
+  } = {}) {
+    this.difficulty = difficulty;
+    this.matchFormat = matchFormat; // 'single' | 'match50'
+    this.cardCount = ALLOWED_CARD_COUNTS.includes(Number(cardCount)) ? Number(cardCount) : 4;
+    this.chaosMode = Boolean(chaosMode);
+    this.rng = rng;
+
+    this.roundNumber = 0;
+    this.matchScores = { player: 0, bot: 0 };
+    this.matchOver = false;
+    this.matchWinner = null;
+
+    this.resetRoundState();
+  }
+
+  resetRoundState() {
+    this.phase = 'idle'; // 'idle' | 'peek' | 'playing' | 'round_over'
+    this.turn = 'player'; // 'player' | 'bot'
+    // subphase:
+    // 'choose' | 'drawn_deck' | 'take_discard' | 'power_queen' | 'power_queen_view' | 'power_jack'
+    this.subphase = 'choose';
+    this.slots = {
+      player: [],
+      bot: [],
+    };
+    this.initialPeekIndices = []; // up to 2 player-chosen indices during phase === 'peek'
+    this.drawPile = [];
+    this.discardPile = [];
+    this.drawnCard = null; // held card when drawn from deck
+    this.heldDiscardCard = null; // held card when lifted off the discard pile
+
+    this.dutchCaller = null; // null | 'player' | 'bot'
+    this.finalTurnPending = false;
+
+    this.peekedQueenTarget = null; // { side, index, card }
+    this.jackSelection = { playerIndex: null, botIndex: null };
+
+    this.turnNumber = 1;
+    this.stats = {
+      playerSwaps: 0,
+      playerBurns: 0,
+      playerPenalties: 0,
+    };
+    this.lastRoundResult = null;
+  }
+
+  startNewMatch({
+    difficulty = this.difficulty,
+    matchFormat = this.matchFormat,
+    cardCount = this.cardCount,
+    chaosMode = this.chaosMode,
+    starter = 'player',
+  } = {}) {
+    this.difficulty = difficulty;
+    this.matchFormat = matchFormat;
+    this.cardCount = ALLOWED_CARD_COUNTS.includes(Number(cardCount)) ? Number(cardCount) : 4;
+    this.chaosMode = Boolean(chaosMode);
+    this.roundNumber = 0;
+    this.matchScores = { player: 0, bot: 0 };
+    this.matchOver = false;
+    this.matchWinner = null;
+    return this.startRound({ starter });
+  }
+
+  startRound({ starter = 'player' } = {}) {
+    this.resetRoundState();
+    this.roundNumber += 1;
+
+    const n = this.cardCount;
+    const deck = shuffle(createDeck(), this.rng);
+    this.slots.player = deck.slice(0, n);
+    this.slots.bot = deck.slice(n, n * 2);
+    this.discardPile = [deck[n * 2]];
+    this.drawPile = deck.slice(n * 2 + 1);
+
+    this.turn = starter;
+    this.phase = 'peek';
+    this.subphase = 'choose';
+    return this;
+  }
+
+  /**
+   * During `phase === 'peek'`, the player chooses any 2 of their own cards to uncover.
+   */
+  selectInitialPeekCard(slotIndex) {
+    if (this.phase !== 'peek') return { ok: false, reason: 'not_peek_phase' };
+    if (slotIndex < 0 || slotIndex >= this.slots.player.length) {
+      return { ok: false, reason: 'out_of_range' };
+    }
+    if (this.initialPeekIndices.includes(slotIndex)) {
+      return { ok: false, reason: 'already_peeked' };
+    }
+    if (this.initialPeekIndices.length >= 2) {
+      return { ok: false, reason: 'limit_reached' };
+    }
+
+    this.initialPeekIndices.push(slotIndex);
+    return {
+      ok: true,
+      slotIndex,
+      card: this.slots.player[slotIndex],
+      peekedCount: this.initialPeekIndices.length,
+      readyToStart: this.initialPeekIndices.length >= Math.min(2, this.slots.player.length),
+    };
+  }
+
+  canFinishInitialPeek() {
+    const needed = Math.min(2, this.slots.player.length);
+    return this.phase === 'peek' && this.initialPeekIndices.length >= needed;
+  }
+
+  finishInitialPeek() {
+    if (!this.canFinishInitialPeek()) {
+      return { ok: false, reason: 'pick_two_cards_first' };
+    }
+    this.phase = 'playing';
+    this.subphase = 'choose';
+    return { ok: true, turn: this.turn };
+  }
+
+  getTopDiscard() {
+    if (this.discardPile.length === 0) return null;
+    return this.discardPile[this.discardPile.length - 1];
+  }
+
+  getHeldCard() {
+    if (this.subphase === 'drawn_deck') return this.drawnCard;
+    if (this.subphase === 'take_discard') return this.heldDiscardCard;
+    return null;
+  }
+
+  getActiveIndices(side) {
+    const list = this.slots[side] || [];
+    const res = [];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i]) res.push(i);
+    }
+    return res;
+  }
+
+  getActiveCardCount(side) {
+    return (this.slots[side] || []).length;
+  }
+
+  getRawPoints(side) {
+    let sum = 0;
+    for (const card of this.slots[side] || []) {
+      if (card) sum += card.points;
+    }
+    return sum;
+  }
+
+  isJackAllowedNow() {
+    if (this.getActiveCardCount('player') === 0 || this.getActiveCardCount('bot') === 0) {
+      return false;
+    }
+    // In classic mode, calling DUTCH locks caller's cards from Jack; in Chaos Mode it does NOT!
+    if (this.dutchCaller !== null && !this.chaosMode) {
+      return false;
+    }
+    return true;
+  }
+
+  ensureDrawPile() {
+    if (this.drawPile.length > 0) return true;
+    if (this.discardPile.length <= 1) return false;
+
+    const top = this.discardPile[this.discardPile.length - 1];
+    const recyclable = this.discardPile.slice(0, -1);
+    this.drawPile = shuffle(recyclable, this.rng);
+    this.discardPile = [top];
+    return this.drawPile.length > 0;
+  }
+
+  drawOneFromDeck() {
+    if (!this.ensureDrawPile()) return null;
+    return this.drawPile.pop();
+  }
+
+  givePenaltyCard(side) {
+    const card = this.drawOneFromDeck();
+    if (!card) return null;
+    this.slots[side].push(card);
+    return { card, index: this.slots[side].length - 1 };
+  }
+
+  /**
+   * Burn / discard a matching card onto the center discard pile.
+   * On match: splices the card out of `slots[side]` so remaining cards smoothly re-center with no hole!
+   * On mismatch: adds 1 penalty card to the end of `slots[side]`.
+   */
+  burnCard(side, slotIndex) {
+    if (this.phase !== 'playing' || this.turn !== side) {
+      return { ok: false, reason: 'not_your_turn' };
+    }
+    // If player had lifted the top discard card, put it back first before burning
+    if (this.subphase === 'take_discard' && this.heldDiscardCard) {
+      this.cancelTakeDiscard(side);
+    }
+    if (this.subphase !== 'choose') {
+      return { ok: false, reason: 'invalid_subphase' };
+    }
+
+    const topDiscard = this.getTopDiscard();
+    if (!topDiscard) {
+      return { ok: false, reason: 'no_discard' };
+    }
+    const card = this.slots[side]?.[slotIndex] || null;
+    if (!card) {
+      return { ok: false, reason: 'empty_slot' };
+    }
+
+    if (card.rank === topDiscard.rank) {
+      this.slots[side].splice(slotIndex, 1);
+      this.discardPile.push(card);
+      if (side === 'player') this.stats.playerBurns += 1;
+
+      if (this.slots[side].length === 0) {
+        this.finishRound('empty_hand', side);
+        return {
+          ok: true,
+          matched: true,
+          burnedCard: card,
+          slotIndex,
+          roundEnded: true,
+        };
+      }
+
+      return {
+        ok: true,
+        matched: true,
+        burnedCard: card,
+        slotIndex,
+        roundEnded: false,
+      };
+    }
+
+    // Mismatch -> penalty card appended
+    if (side === 'player') this.stats.playerPenalties += 1;
+    const penalty = this.givePenaltyCard(side);
+    return {
+      ok: true,
+      matched: false,
+      wrongCard: card,
+      targetRank: topDiscard.rank,
+      slotIndex,
+      penaltySlotIndex: penalty ? penalty.index : null,
+      penaltyCard: penalty ? penalty.card : null,
+    };
+  }
+
+  /**
+   * Lifts the top discard card into the player's hand (`heldDiscardCard`).
+   */
+  pickupFromDiscard(side = 'player') {
+    if (this.phase !== 'playing' || this.turn !== side) {
+      return { ok: false, reason: 'not_your_turn' };
+    }
+    if (this.subphase === 'take_discard' && this.heldDiscardCard) {
+      return this.cancelTakeDiscard(side);
+    }
+    if (this.subphase !== 'choose') {
+      return { ok: false, reason: 'invalid_subphase' };
+    }
+    const top = this.getTopDiscard();
+    if (!top) return { ok: false, reason: 'no_discard' };
+
+    this.heldDiscardCard = this.discardPile.pop();
+    this.subphase = 'take_discard';
+    return { ok: true, active: true, card: this.heldDiscardCard };
+  }
+
+  cancelTakeDiscard(side = 'player') {
+    if (this.phase !== 'playing' || this.turn !== side || this.subphase !== 'take_discard') {
+      return { ok: false };
+    }
+    if (this.heldDiscardCard) {
+      this.discardPile.push(this.heldDiscardCard);
+      this.heldDiscardCard = null;
+    }
+    this.subphase = 'choose';
+    return { ok: true, active: false };
+  }
+
+  callDutch(side) {
+    if (this.phase !== 'playing' || this.turn !== side) {
+      return { ok: false, reason: 'not_your_turn' };
+    }
+    if (this.subphase === 'take_discard' && this.heldDiscardCard) {
+      this.cancelTakeDiscard(side);
+    }
+    if (this.subphase !== 'choose') {
+      return { ok: false, reason: 'already_drew' };
+    }
+    if (this.dutchCaller !== null) {
+      return { ok: false, reason: 'already_called' };
+    }
+
+    this.dutchCaller = side;
+    this.finalTurnPending = true;
+    this.subphase = 'choose';
+    this.turn = otherSide(side);
+    this.turnNumber += 1;
+    return { ok: true, caller: side, nextTurn: this.turn };
+  }
+
+  drawFromDeck(side) {
+    if (this.phase !== 'playing' || this.turn !== side) {
+      return { ok: false, reason: 'not_your_turn' };
+    }
+    if (this.subphase === 'take_discard' && this.heldDiscardCard) {
+      this.cancelTakeDiscard(side);
+    }
+    if (this.subphase !== 'choose') {
+      return { ok: false, reason: 'invalid_subphase' };
+    }
+
+    const reshuffled = this.drawPile.length === 0 && this.discardPile.length > 1;
+    const card = this.drawOneFromDeck();
+    if (!card) {
+      this.finishRound('deck_exhausted');
+      return { ok: true, deckExhausted: true };
+    }
+
+    this.drawnCard = card;
+    this.subphase = 'drawn_deck';
+    return { ok: true, card, reshuffled };
+  }
+
+  swapDrawnWithSlot(side, slotIndex) {
+    if (this.phase !== 'playing' || this.turn !== side || this.subphase !== 'drawn_deck') {
+      return { ok: false, reason: 'invalid_state' };
+    }
+    const oldCard = this.slots[side]?.[slotIndex] || null;
+    if (!oldCard || !this.drawnCard) {
+      return { ok: false, reason: 'empty_slot' };
+    }
+
+    const placedCard = this.drawnCard;
+    this.drawnCard = null;
+    this.slots[side][slotIndex] = placedCard;
+    this.discardPile.push(oldCard);
+    if (side === 'player') this.stats.playerSwaps += 1;
+
+    return this.afterDeckTurnDiscard(side, oldCard, {
+      action: 'swap_deck',
+      slotIndex,
+      placedCard,
+      discardedCard: oldCard,
+    });
+  }
+
+  discardDrawn(side) {
+    if (this.phase !== 'playing' || this.turn !== side || this.subphase !== 'drawn_deck') {
+      return { ok: false, reason: 'invalid_state' };
+    }
+    if (!this.drawnCard) {
+      return { ok: false, reason: 'no_drawn_card' };
+    }
+
+    const discarded = this.drawnCard;
+    this.drawnCard = null;
+    this.discardPile.push(discarded);
+
+    return this.afterDeckTurnDiscard(side, discarded, {
+      action: 'discard_drawn',
+      discardedCard: discarded,
+    });
+  }
+
+  /**
+   * Swaps the top discard card (whether already lifted into `heldDiscardCard` or still on `discardPile`)
+   * with `slots[side][slotIndex]`.
+   */
+  swapDiscardWithSlot(side, slotIndex) {
+    if (this.phase !== 'playing' || this.turn !== side) {
+      return { ok: false, reason: 'not_your_turn' };
+    }
+    if (this.subphase !== 'choose' && this.subphase !== 'take_discard') {
+      return { ok: false, reason: 'invalid_subphase' };
+    }
+
+    const oldCard = this.slots[side]?.[slotIndex] || null;
+    if (!oldCard) {
+      return { ok: false, reason: 'invalid_target' };
+    }
+
+    let takenCard = null;
+    if (this.subphase === 'take_discard' && this.heldDiscardCard) {
+      takenCard = this.heldDiscardCard;
+      this.heldDiscardCard = null;
+    } else {
+      takenCard = this.getTopDiscard();
+      if (!takenCard) return { ok: false, reason: 'no_discard' };
+      this.discardPile.pop();
+    }
+
+    this.slots[side][slotIndex] = takenCard;
+    this.discardPile.push(oldCard);
+    if (side === 'player') this.stats.playerSwaps += 1;
+
+    const endRes = this.advanceTurn();
+    return {
+      ok: true,
+      action: 'swap_discard',
+      slotIndex,
+      takenCard,
+      discardedCard: oldCard,
+      powerTriggered: null,
+      ...endRes,
+    };
+  }
+
+  afterDeckTurnDiscard(side, discardedCard, payload) {
+    const isFinalTurnEndingNow = this.dutchCaller !== null && this.finalTurnPending;
+
+    if (discardedCard.power === 'peek' && !isFinalTurnEndingNow) {
+      const hasTargets =
+        this.getActiveCardCount('player') + this.getActiveCardCount('bot') > 0;
+      if (hasTargets) {
+        this.subphase = 'power_queen';
+        return {
+          ok: true,
+          ...payload,
+          powerTriggered: 'peek',
+          roundEnded: false,
+        };
+      }
+    }
+
+    if (discardedCard.power === 'swap') {
+      if (this.isJackAllowedNow()) {
+        this.subphase = 'power_jack';
+        this.jackSelection = { playerIndex: null, botIndex: null };
+        return {
+          ok: true,
+          ...payload,
+          powerTriggered: 'swap',
+          roundEnded: false,
+        };
+      }
+    }
+
+    const lockedNotice =
+      discardedCard.power === 'swap' && this.dutchCaller !== null && !this.chaosMode;
+    const endRes = this.advanceTurn();
+    return {
+      ok: true,
+      ...payload,
+      powerTriggered: null,
+      jackBlockedByDutch: lockedNotice,
+      ...endRes,
+    };
+  }
+
+  useQueenPeek(side, targetSide, targetIndex, { autoAdvance = false } = {}) {
+    if (this.phase !== 'playing' || this.turn !== side || this.subphase !== 'power_queen') {
+      return { ok: false, reason: 'invalid_state' };
+    }
+    const card = this.slots[targetSide]?.[targetIndex] || null;
+    if (!card) {
+      return { ok: false, reason: 'empty_slot' };
+    }
+
+    if (autoAdvance) {
+      const endRes = this.advanceTurn();
+      return {
+        ok: true,
+        targetSide,
+        targetIndex,
+        card,
+        ...endRes,
+      };
+    }
+
+    this.peekedQueenTarget = { side: targetSide, index: targetIndex, card };
+    this.subphase = 'power_queen_view';
+    return {
+      ok: true,
+      targetSide,
+      targetIndex,
+      card,
+      viewing: true,
+    };
+  }
+
+  confirmQueenPeek(side = 'player') {
+    if (this.phase !== 'playing' || this.turn !== side || this.subphase !== 'power_queen_view') {
+      return { ok: false, reason: 'invalid_state' };
+    }
+    const viewed = this.peekedQueenTarget;
+    this.peekedQueenTarget = null;
+    const endRes = this.advanceTurn();
+    return { ok: true, viewed, ...endRes };
+  }
+
+  useJackSwap(side, playerIndex, botIndex) {
+    if (this.phase !== 'playing' || this.turn !== side || this.subphase !== 'power_jack') {
+      return { ok: false, reason: 'invalid_state' };
+    }
+    if (!this.isJackAllowedNow()) {
+      return { ok: false, reason: 'dutch_locked' };
+    }
+    const pCard = this.slots.player?.[playerIndex] || null;
+    const bCard = this.slots.bot?.[botIndex] || null;
+    if (!pCard || !bCard) {
+      return { ok: false, reason: 'empty_slot' };
+    }
+
+    this.slots.player[playerIndex] = bCard;
+    this.slots.bot[botIndex] = pCard;
+    this.jackSelection = { playerIndex: null, botIndex: null };
+
+    const endRes = this.advanceTurn();
+    return {
+      ok: true,
+      playerIndex,
+      botIndex,
+      ...endRes,
+    };
+  }
+
+  selectJackSlot(targetSide, slotIndex) {
+    if (this.phase !== 'playing' || this.turn !== 'player' || this.subphase !== 'power_jack') {
+      return { ok: false };
+    }
+    if (!this.slots[targetSide]?.[slotIndex]) {
+      return { ok: false };
+    }
+    if (targetSide === 'player') {
+      this.jackSelection.playerIndex =
+        this.jackSelection.playerIndex === slotIndex ? null : slotIndex;
+    } else {
+      this.jackSelection.botIndex =
+        this.jackSelection.botIndex === slotIndex ? null : slotIndex;
+    }
+
+    if (this.jackSelection.playerIndex !== null && this.jackSelection.botIndex !== null) {
+      const pIdx = this.jackSelection.playerIndex;
+      const bIdx = this.jackSelection.botIndex;
+      return {
+        ...this.useJackSwap('player', pIdx, bIdx),
+        completedSwap: true,
+      };
+    }
+
+    return { ok: true, completedSwap: false, selection: { ...this.jackSelection } };
+  }
+
+  skipPower(side) {
+    if (this.phase !== 'playing' || this.turn !== side) {
+      return { ok: false, reason: 'not_your_turn' };
+    }
+    if (
+      this.subphase !== 'power_queen' &&
+      this.subphase !== 'power_queen_view' &&
+      this.subphase !== 'power_jack'
+    ) {
+      return { ok: false, reason: 'no_active_power' };
+    }
+    this.peekedQueenTarget = null;
+    this.jackSelection = { playerIndex: null, botIndex: null };
+    const endRes = this.advanceTurn();
+    return { ok: true, skipped: true, ...endRes };
+  }
+
+  advanceTurn() {
+    if (this.heldDiscardCard) {
+      this.discardPile.push(this.heldDiscardCard);
+      this.heldDiscardCard = null;
+    }
+    this.subphase = 'choose';
+    this.peekedQueenTarget = null;
+    this.jackSelection = { playerIndex: null, botIndex: null };
+
+    if (this.dutchCaller !== null && this.finalTurnPending) {
+      this.finalTurnPending = false;
+      this.finishRound('dutch', this.dutchCaller);
+      return { roundEnded: true, result: this.lastRoundResult };
+    }
+
+    if (this.drawPile.length === 0 && this.discardPile.length <= 1) {
+      this.finishRound('deck_exhausted');
+      return { roundEnded: true, result: this.lastRoundResult };
+    }
+
+    this.turn = otherSide(this.turn);
+    this.turnNumber += 1;
+    return { roundEnded: false, nextTurn: this.turn };
+  }
+
+  finishRound(endReason = 'dutch', actor = null) {
+    if (this.heldDiscardCard) {
+      this.discardPile.push(this.heldDiscardCard);
+      this.heldDiscardCard = null;
+    }
+    this.phase = 'round_over';
+    this.subphase = 'choose';
+    this.drawnCard = null;
+    this.peekedQueenTarget = null;
+
+    const playerRaw = this.getRawPoints('player');
+    const botRaw = this.getRawPoints('bot');
+
+    let playerPenalty = 0;
+    let botPenalty = 0;
+    let failedDutchSide = null;
+
+    if (this.dutchCaller === 'player' && botRaw < playerRaw) {
+      failedDutchSide = 'player';
+      if (this.matchFormat === 'match50') playerPenalty = FAILED_DUTCH_PENALTY;
+    } else if (this.dutchCaller === 'bot' && playerRaw < botRaw) {
+      failedDutchSide = 'bot';
+      if (this.matchFormat === 'match50') botPenalty = FAILED_DUTCH_PENALTY;
+    }
+
+    const playerAdded = playerRaw + playerPenalty;
+    const botAdded = botRaw + botPenalty;
+
+    let roundWinner = 'tie';
+    if (playerAdded < botAdded) roundWinner = 'player';
+    else if (botAdded < playerAdded) roundWinner = 'bot';
+
+    this.matchScores.player += playerAdded;
+    this.matchScores.bot += botAdded;
+
+    if (this.matchFormat === 'single') {
+      this.matchOver = true;
+      this.matchWinner = roundWinner;
+    } else if (
+      this.matchScores.player >= MATCH_TARGET_POINTS ||
+      this.matchScores.bot >= MATCH_TARGET_POINTS
+    ) {
+      this.matchOver = true;
+      if (this.matchScores.player < this.matchScores.bot) this.matchWinner = 'player';
+      else if (this.matchScores.bot < this.matchScores.player) this.matchWinner = 'bot';
+      else this.matchWinner = 'tie';
+    }
+
+    this.lastRoundResult = {
+      roundNumber: this.roundNumber,
+      endReason,
+      actor,
+      dutchCaller: this.dutchCaller,
+      chaosMode: this.chaosMode,
+      failedDutchSide,
+      playerRaw,
+      botRaw,
+      playerPenalty,
+      botPenalty,
+      playerAdded,
+      botAdded,
+      roundWinner,
+      matchFormat: this.matchFormat,
+      matchScores: { ...this.matchScores },
+      matchOver: this.matchOver,
+      matchWinner: this.matchWinner,
+    };
+
+    return this.lastRoundResult;
+  }
+}

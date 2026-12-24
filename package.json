@@ -1,0 +1,11 @@
+{
+  "name": "dutch-card-game",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Turowa gra karciana pamięci i blefu Dutch z botem, w stylistyce projektu icecream.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node tests/verify.mjs"
+  }
+}
