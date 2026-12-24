@@ -1,9 +1,10 @@
-import { sound } from './audio.js?v=4';
-import { BOT_CONFIGS, DutchBot } from './bot.js?v=4';
-import { ALLOWED_CARD_COUNTS, DutchGame } from './game.js?v=4';
-import { DutchUI } from './ui.js?v=4';
+import { sound } from './audio.js?v=5';
+import { BOT_CONFIGS, DutchBot } from './bot.js?v=5';
+import { ALLOWED_CARD_COUNTS, DutchGame } from './game.js?v=5';
+import { DutchUI } from './ui.js?v=5';
 
 const POST_MOVE_BURN_WINDOW_MS = 2250;
+const FINAL_BURN_WINDOW_MS = 3600;
 
 class DutchApp {
   constructor() {
@@ -22,11 +23,13 @@ class DutchApp {
     this.bot = new DutchBot(this.difficulty);
     this.botTimer = null;
     this.postMoveTimer = null;
+    this.finalBurnTimer = null;
     this.endModalTimer = null;
     this.nextStarter = 'player';
 
     this.ui = new DutchUI({
       onFinishInitialPeek: () => this.handleFinishInitialPeek(),
+      onFinishFinalBurn: () => this.finishFinalBurnImmediately(),
       onDrawDeckClick: () => this.handlePlayerDrawDeck(),
       onPickupDiscardClick: () => this.handlePlayerPickupDiscard(),
       onCancelHeldDiscard: () => this.handleCancelHeldDiscard(),
@@ -227,6 +230,10 @@ class DutchApp {
       clearTimeout(this.postMoveTimer);
       this.postMoveTimer = null;
     }
+    if (this.finalBurnTimer) {
+      clearTimeout(this.finalBurnTimer);
+      this.finalBurnTimer = null;
+    }
     if (this.endModalTimer) {
       clearTimeout(this.endModalTimer);
       this.endModalTimer = null;
@@ -234,13 +241,17 @@ class DutchApp {
   }
 
   /**
-   * Pauses post-move / bot timer the instant the player grabs a card to drag-burn it,
-   * so the bot NEVER steals the turn while the player is dragging a card to the center!
+   * Pauses post-move / final-burn / bot timer the instant the player grabs a card to drag-burn it,
+   * so the turn or round NEVER closes while the player is dragging a card to the center!
    */
   pauseTimersDuringBurnDrag() {
     if (this.postMoveTimer) {
       clearTimeout(this.postMoveTimer);
       this.postMoveTimer = null;
+    }
+    if (this.finalBurnTimer) {
+      clearTimeout(this.finalBurnTimer);
+      this.finalBurnTimer = null;
     }
     if (this.botTimer && this.game.turn === 'bot' && this.game.subphase === 'choose') {
       clearTimeout(this.botTimer);
@@ -250,11 +261,40 @@ class DutchApp {
 
   resumeTimersAfterBurnDragCancel() {
     if (this.game.phase !== 'playing') return;
-    if (this.game.turn === 'player' && this.game.subphase === 'post_move') {
+    if (this.game.turn === 'player' && this.game.subphase === 'final_burn') {
+      this.scheduleFinalBurnEnd(1800);
+    } else if (this.game.turn === 'player' && this.game.subphase === 'post_move') {
       this.schedulePostMoveEnd(1200);
     } else if (this.game.turn === 'bot' && !this.botTimer) {
       this.scheduleBotStep(750);
     }
+  }
+
+  scheduleFinalBurnEnd(delayMs = FINAL_BURN_WINDOW_MS) {
+    if (this.finalBurnTimer) clearTimeout(this.finalBurnTimer);
+    this.finalBurnTimer = setTimeout(() => {
+      this.finalBurnTimer = null;
+      if (this.ui.isDraggingBurnCard()) {
+        this.scheduleFinalBurnEnd(650);
+        return;
+      }
+      if (this.game.phase === 'playing' && this.game.subphase === 'final_burn') {
+        const res = this.game.finishFinalBurn();
+        this.ui.render(this.game);
+        if (res.roundEnded) this.onRoundFinished();
+      }
+    }, delayMs);
+  }
+
+  finishFinalBurnImmediately() {
+    if (this.game.phase !== 'playing' || this.game.subphase !== 'final_burn') return;
+    if (this.finalBurnTimer) {
+      clearTimeout(this.finalBurnTimer);
+      this.finalBurnTimer = null;
+    }
+    const res = this.game.finishFinalBurn();
+    this.ui.render(this.game);
+    if (res.roundEnded) this.onRoundFinished();
   }
 
   schedulePostMoveEnd(delayMs = POST_MOVE_BURN_WINDOW_MS) {
@@ -611,8 +651,10 @@ class DutchApp {
         return;
       }
 
-      // Reset post-move window if burning right after own move so player can throw another matching card!
-      if (this.game.turn === 'player' && this.game.subphase === 'post_move') {
+      // Reset window if burning right after own move or during final-burn window!
+      if (this.game.turn === 'player' && this.game.subphase === 'final_burn') {
+        this.scheduleFinalBurnEnd(2800);
+      } else if (this.game.turn === 'player' && this.game.subphase === 'post_move') {
         this.schedulePostMoveEnd(POST_MOVE_BURN_WINDOW_MS);
       } else if (this.game.turn === 'bot' && !this.botTimer) {
         this.scheduleBotStep(900);
@@ -656,7 +698,9 @@ class DutchApp {
         }
       }
 
-      if (this.game.turn === 'player' && this.game.subphase === 'post_move') {
+      if (this.game.turn === 'player' && this.game.subphase === 'final_burn') {
+        this.scheduleFinalBurnEnd(2500);
+      } else if (this.game.turn === 'player' && this.game.subphase === 'post_move') {
         this.schedulePostMoveEnd(1800);
       } else if (this.game.turn === 'bot' && !this.botTimer) {
         this.scheduleBotStep(1300);
@@ -783,6 +827,14 @@ class DutchApp {
   afterStateTransition(res = {}, extraAnimWaitMs = 0) {
     if (this.game.phase === 'round_over' || res.roundEnded) {
       setTimeout(() => this.onRoundFinished(), Math.max(0, extraAnimWaitMs));
+      return;
+    }
+
+    if (
+      this.game.phase === 'playing' &&
+      (this.game.subphase === 'final_burn' || res.finalBurnWindow)
+    ) {
+      this.scheduleFinalBurnEnd(FINAL_BURN_WINDOW_MS + Math.round(extraAnimWaitMs * 0.75));
       return;
     }
 
@@ -1044,9 +1096,7 @@ class DutchApp {
     if (step.type === 'end_post_move') {
       const { res } = this.bot.executeStep(this.game, step);
       this.ui.render(this.game);
-      if (this.game.phase === 'round_over' || res?.roundEnded) {
-        this.onRoundFinished();
-      }
+      this.afterStateTransition(res, 0);
       return;
     }
 
@@ -1064,7 +1114,15 @@ class DutchApp {
     }
     if (this.game.turn === 'bot') {
       // If bot is in `post_move` and has NO follow-up burn combo, pass turn immediately once animation lands!
-      if (this.game.subphase === 'post_move') {
+      if (this.game.subphase === 'final_burn') {
+      if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault();
+        this.finishFinalBurnImmediately();
+      }
+      return;
+    }
+
+    if (this.game.subphase === 'post_move') {
         const peekNext = this.bot.decideNextStep(this.game);
         if (peekNext?.type === 'end_post_move') {
           this.scheduleBotStep(Math.max(80, animMs + 40));
@@ -1157,6 +1215,14 @@ class DutchApp {
     }
 
     if (this.game.phase !== 'playing' || this.game.turn !== 'player') return;
+
+    if (this.game.subphase === 'final_burn') {
+      if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault();
+        this.finishFinalBurnImmediately();
+      }
+      return;
+    }
 
     if (this.game.subphase === 'post_move') {
       if (e.key === ' ') {

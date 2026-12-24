@@ -1,4 +1,4 @@
-import { createDeck } from './game.js?v=4';
+import { createDeck } from './game.js?v=5';
 
 const FULL_REFERENCE_DECK = createDeck();
 

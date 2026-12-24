@@ -1,5 +1,5 @@
-import { BOT_CONFIGS } from './bot.js?v=4';
-import { MATCH_TARGET_POINTS } from './game.js?v=4';
+import { BOT_CONFIGS } from './bot.js?v=5';
+import { MATCH_TARGET_POINTS } from './game.js?v=5';
 
 /**
  * Traditional playing-card pip coordinates [x%, y%, inverted?] for ranks 2–10.
@@ -1210,7 +1210,9 @@ export class DutchUI {
 
     this.el.playerZone.classList.toggle(
       'is-post-move-window',
-      game.phase === 'playing' && game.turn === 'player' && game.subphase === 'post_move'
+      game.phase === 'playing' &&
+        game.turn === 'player' &&
+        (game.subphase === 'post_move' || game.subphase === 'final_burn')
     );
 
     // Scoreboard
@@ -1256,6 +1258,9 @@ export class DutchUI {
     } else if (game.phase === 'round_over') {
       this.el.turnIndicator.textContent = 'Koniec rundy';
       this.el.turnIndicator.classList.remove('is-dutch-alert');
+    } else if (game.subphase === 'final_burn') {
+      this.el.turnIndicator.textContent = 'Ostatni zrzut!';
+      this.el.turnIndicator.classList.add('is-dutch-alert');
     } else if (game.dutchCaller !== null) {
       this.el.turnIndicator.textContent =
         game.turn === 'player' ? 'Twoja ostatnia tura!' : 'Ostatnia tura bota';
@@ -1296,6 +1301,18 @@ export class DutchUI {
     }
 
     if (game.phase === 'playing' && game.turn === 'player') {
+      if (game.subphase === 'final_burn') {
+        this.el.stageCallout.classList.remove('hidden');
+        this.el.stageCalloutTitle.textContent = 'Ostatnia chwila na zrzut par';
+        const doneBtn = document.createElement('button');
+        doneBtn.type = 'button';
+        doneBtn.className = 'btn btn-gold btn-sm';
+        doneBtn.textContent = 'Odkryj karty';
+        doneBtn.addEventListener('click', () => this.handlers.onFinishFinalBurn());
+        this.el.stageCalloutActions.appendChild(doneBtn);
+        return;
+      }
+
       if (game.subphase === 'power_queen') {
         this.el.stageCallout.classList.remove('hidden');
         this.el.stageCalloutTitle.textContent = 'Możesz podejrzeć jedną kartę';

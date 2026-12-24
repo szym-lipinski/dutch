@@ -233,9 +233,13 @@ export class DutchGame {
     if (!this.getTopDiscard()) return false;
     if (this.slots.player.length === 0) return false;
     // Allow burning before your move ('choose'), right after your move ('post_move'),
-    // and even during bot's turn while the discard pile is open!
+    // after the final turn of the round ('final_burn'), and onto an open discard!
     if (this.turn === 'player') {
-      return this.subphase === 'choose' || this.subphase === 'post_move';
+      return (
+        this.subphase === 'choose' ||
+        this.subphase === 'post_move' ||
+        this.subphase === 'final_burn'
+      );
     }
     // During bot's turn, allow player to burn onto the open discard pile while bot isn't mid-power
     return this.subphase === 'choose' || this.subphase === 'drawn_deck';
@@ -530,10 +534,13 @@ export class DutchGame {
   }
 
   /**
-   * Enters `post_move` window so either the human player or the bot can immediately
-   * burn matching card(s) onto the card they just threw before passing the turn!
+   * Enters `post_move` window (or `final_burn` if this was the player's final turn after DUTCH)
+   * so matching cards can still be thrown onto the center pile!
    */
   completeMainMove(side) {
+    if (side === 'player' && this.dutchCaller !== null && this.finalTurnPending) {
+      return this.enterFinalBurnOrFinish();
+    }
     if (this.getTopDiscard() && this.slots[side]?.length > 0) {
       this.subphase = 'post_move';
       this.peekedQueenTarget = null;
@@ -541,6 +548,27 @@ export class DutchGame {
       return { roundEnded: false, postMoveWindow: true, nextTurn: side };
     }
     return this.advanceTurn();
+  }
+
+  enterFinalBurnOrFinish() {
+    this.finalTurnPending = false;
+    this.peekedQueenTarget = null;
+    this.jackSelection = { playerIndex: null, botIndex: null };
+    if (this.getTopDiscard() && this.slots.player.length > 0) {
+      this.turn = 'player';
+      this.subphase = 'final_burn';
+      return { roundEnded: false, finalBurnWindow: true, nextTurn: 'player' };
+    }
+    this.finishRound('dutch', this.dutchCaller);
+    return { roundEnded: true, result: this.lastRoundResult };
+  }
+
+  finishFinalBurn() {
+    if (this.phase !== 'playing' || this.subphase !== 'final_burn') {
+      return { ok: false };
+    }
+    this.finishRound('dutch', this.dutchCaller);
+    return { ok: true, roundEnded: true, result: this.lastRoundResult };
   }
 
   endPostMove(side = this.turn) {
@@ -672,9 +700,7 @@ export class DutchGame {
     this.jackSelection = { playerIndex: null, botIndex: null };
 
     if (this.dutchCaller !== null && this.finalTurnPending) {
-      this.finalTurnPending = false;
-      this.finishRound('dutch', this.dutchCaller);
-      return { roundEnded: true, result: this.lastRoundResult };
+      return this.enterFinalBurnOrFinish();
     }
 
     if (this.drawPile.length === 0 && this.discardPile.length <= 1) {
