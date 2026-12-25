@@ -83,7 +83,7 @@ export class DutchGame {
     this.phase = 'idle'; // 'idle' | 'peek' | 'playing' | 'round_over'
     this.turn = 'player'; // 'player' | 'bot'
     // subphase:
-    // 'choose' | 'drawn_deck' | 'take_discard' | 'power_queen' | 'power_queen_view' | 'power_jack' | 'post_move'
+    // 'choose' | 'drawn_deck' | 'take_discard' | 'power_queen' | 'power_queen_view' | 'power_jack' | 'post_move' | 'final_burn'
     this.subphase = 'choose';
     this.slots = {
       player: [],
@@ -100,6 +100,8 @@ export class DutchGame {
 
     this.peekedQueenTarget = null; // { side, index, card }
     this.jackSelection = { playerIndex: null, botIndex: null };
+    // Saved state when a power is triggered mid-phase via `burnCard` (so turn/subphase resumes cleanly!)
+    this.powerResumeState = null;
 
     this.turnNumber = 1;
     this.stats = {
@@ -232,8 +234,6 @@ export class DutchGame {
     if (this.phase !== 'playing') return false;
     if (!this.getTopDiscard()) return false;
     if (this.slots.player.length === 0) return false;
-    // Allow burning before your move ('choose'), right after your move ('post_move'),
-    // after the final turn of the round ('final_burn'), and onto an open discard!
     if (this.turn === 'player') {
       return (
         this.subphase === 'choose' ||
@@ -269,8 +269,69 @@ export class DutchGame {
   }
 
   /**
-   * Burn / discard a matching card onto the center discard pile.
-   * Player can burn before their move, immediately after their move ('post_move'), or onto an open discard!
+   * Central power activation whenever ANY move throws a Queen (`Q`) or Jack (`J`)
+   * onto the center discard pile (deck discard, deck swap, discard swap, OR pair burn!).
+   */
+  activateDiscardedCardPower(side, discardedCard, resumeState = null) {
+    if (!discardedCard || !discardedCard.power) {
+      return { triggered: null, jackBlockedByDutch: false };
+    }
+
+    if (discardedCard.power === 'peek') {
+      const hasTargets =
+        this.getActiveCardCount('player') + this.getActiveCardCount('bot') > 0;
+      if (hasTargets) {
+        this.powerResumeState = resumeState;
+        this.turn = side;
+        this.subphase = 'power_queen';
+        this.peekedQueenTarget = null;
+        return { triggered: 'peek', jackBlockedByDutch: false };
+      }
+    }
+
+    if (discardedCard.power === 'swap') {
+      if (this.isJackAllowedNow()) {
+        this.powerResumeState = resumeState;
+        this.turn = side;
+        this.subphase = 'power_jack';
+        this.jackSelection = { playerIndex: null, botIndex: null };
+        return { triggered: 'swap', jackBlockedByDutch: false };
+      }
+      if (this.dutchCaller !== null && !this.chaosMode) {
+        return { triggered: null, jackBlockedByDutch: true };
+      }
+    }
+
+    return { triggered: null, jackBlockedByDutch: false };
+  }
+
+  /**
+   * Completes power resolution: either resumes a paused state (when power came from `burnCard`)
+   * or completes the turn's main move (when power came from a swap/discard).
+   */
+  finishPowerResolution(side) {
+    if (this.powerResumeState) {
+      const resume = this.powerResumeState;
+      this.powerResumeState = null;
+      this.turn = resume.turn;
+      this.subphase = resume.subphase;
+      this.peekedQueenTarget = null;
+      this.jackSelection = { playerIndex: null, botIndex: null };
+      return {
+        roundEnded: false,
+        resumedFromBurn: true,
+        postMoveWindow: resume.turn === 'player' && resume.subphase === 'post_move',
+        finalBurnWindow: resume.subphase === 'final_burn',
+        nextTurn: this.turn,
+      };
+    }
+    return this.completeMainMove(side);
+  }
+
+  /**
+   * Burn / throw a matching card onto the center discard pile.
+   * If the thrown card is a Queen (`Q`) or Jack (`J`) and the round didn't end at 0 cards,
+   * its special power activates!
    */
   burnCard(side, slotIndex) {
     if (this.phase !== 'playing') {
@@ -284,7 +345,17 @@ export class DutchGame {
         return { ok: false, reason: 'invalid_subphase' };
       }
     } else {
-      if (this.turn !== 'bot' || (this.subphase !== 'choose' && this.subphase !== 'post_move')) {
+      if (
+        this.turn !== 'bot' &&
+        !(this.subphase === 'final_burn' && (this.dutchCaller !== 'bot' || this.chaosMode))
+      ) {
+        return { ok: false, reason: 'not_bot_turn' };
+      }
+      if (
+        this.turn === 'bot' &&
+        this.subphase !== 'choose' &&
+        this.subphase !== 'post_move'
+      ) {
         return { ok: false, reason: 'not_bot_turn' };
       }
     }
@@ -298,6 +369,9 @@ export class DutchGame {
       return { ok: false, reason: 'empty_slot' };
     }
 
+    const prevTurn = this.turn;
+    const prevSubphase = this.subphase;
+
     if (card.rank === topDiscard.rank) {
       this.slots[side].splice(slotIndex, 1);
       this.discardPile.push(card);
@@ -310,15 +384,23 @@ export class DutchGame {
           matched: true,
           burnedCard: card,
           slotIndex,
+          powerTriggered: null,
           roundEnded: true,
         };
       }
+
+      const pwr = this.activateDiscardedCardPower(side, card, {
+        turn: prevTurn,
+        subphase: prevSubphase,
+      });
 
       return {
         ok: true,
         matched: true,
         burnedCard: card,
         slotIndex,
+        powerTriggered: pwr.triggered,
+        jackBlockedByDutch: pwr.jackBlockedByDutch,
         roundEnded: false,
       };
     }
@@ -426,7 +508,7 @@ export class DutchGame {
     this.discardPile.push(oldCard);
     if (side === 'player') this.stats.playerSwaps += 1;
 
-    return this.afterDeckTurnDiscard(side, oldCard, {
+    return this.afterTurnCardDiscarded(side, oldCard, {
       action: 'swap_deck',
       slotIndex,
       placedCard,
@@ -446,12 +528,16 @@ export class DutchGame {
     this.drawnCard = null;
     this.discardPile.push(discarded);
 
-    return this.afterDeckTurnDiscard(side, discarded, {
+    return this.afterTurnCardDiscarded(side, discarded, {
       action: 'discard_drawn',
       discardedCard: discarded,
     });
   }
 
+  /**
+   * Taking a card from the discard pile and swapping out `oldCard` onto the discard pile
+   * ALSO activates `oldCard`'s power if `oldCard` is a Queen (`Q`) or Jack (`J`)!
+   */
   swapDiscardWithSlot(side, slotIndex) {
     if (this.phase !== 'playing' || this.turn !== side) {
       return { ok: false, reason: 'not_your_turn' };
@@ -479,64 +565,36 @@ export class DutchGame {
     this.discardPile.push(oldCard);
     if (side === 'player') this.stats.playerSwaps += 1;
 
-    const endRes = this.completeMainMove(side);
-    return {
-      ok: true,
+    return this.afterTurnCardDiscarded(side, oldCard, {
       action: 'swap_discard',
       slotIndex,
       takenCard,
       discardedCard: oldCard,
-      powerTriggered: null,
-      ...endRes,
-    };
+    });
   }
 
-  afterDeckTurnDiscard(side, discardedCard, payload) {
-    const isFinalTurnEndingNow = this.dutchCaller !== null && this.finalTurnPending;
-
-    if (discardedCard.power === 'peek' && !isFinalTurnEndingNow) {
-      const hasTargets =
-        this.getActiveCardCount('player') + this.getActiveCardCount('bot') > 0;
-      if (hasTargets) {
-        this.subphase = 'power_queen';
-        return {
-          ok: true,
-          ...payload,
-          powerTriggered: 'peek',
-          roundEnded: false,
-        };
-      }
+  afterTurnCardDiscarded(side, discardedCard, payload) {
+    const pwr = this.activateDiscardedCardPower(side, discardedCard, null);
+    if (pwr.triggered) {
+      return {
+        ok: true,
+        ...payload,
+        powerTriggered: pwr.triggered,
+        jackBlockedByDutch: false,
+        roundEnded: false,
+      };
     }
 
-    if (discardedCard.power === 'swap') {
-      if (this.isJackAllowedNow()) {
-        this.subphase = 'power_jack';
-        this.jackSelection = { playerIndex: null, botIndex: null };
-        return {
-          ok: true,
-          ...payload,
-          powerTriggered: 'swap',
-          roundEnded: false,
-        };
-      }
-    }
-
-    const lockedNotice =
-      discardedCard.power === 'swap' && this.dutchCaller !== null && !this.chaosMode;
     const endRes = this.completeMainMove(side);
     return {
       ok: true,
       ...payload,
       powerTriggered: null,
-      jackBlockedByDutch: lockedNotice,
+      jackBlockedByDutch: pwr.jackBlockedByDutch,
       ...endRes,
     };
   }
 
-  /**
-   * Enters `post_move` window (or `final_burn` if this was the player's final turn after DUTCH)
-   * so matching cards can still be thrown onto the center pile!
-   */
   completeMainMove(side) {
     if (side === 'player' && this.dutchCaller !== null && this.finalTurnPending) {
       return this.enterFinalBurnOrFinish();
@@ -589,7 +647,7 @@ export class DutchGame {
     }
 
     if (autoAdvance) {
-      const endRes = this.completeMainMove(side);
+      const endRes = this.finishPowerResolution(side);
       return {
         ok: true,
         targetSide,
@@ -616,7 +674,7 @@ export class DutchGame {
     }
     const viewed = this.peekedQueenTarget;
     this.peekedQueenTarget = null;
-    const endRes = this.completeMainMove(side);
+    const endRes = this.finishPowerResolution(side);
     return { ok: true, viewed, ...endRes };
   }
 
@@ -637,7 +695,7 @@ export class DutchGame {
     this.slots.bot[botIndex] = pCard;
     this.jackSelection = { playerIndex: null, botIndex: null };
 
-    const endRes = this.completeMainMove(side);
+    const endRes = this.finishPowerResolution(side);
     return {
       ok: true,
       playerIndex,
@@ -686,11 +744,12 @@ export class DutchGame {
     }
     this.peekedQueenTarget = null;
     this.jackSelection = { playerIndex: null, botIndex: null };
-    const endRes = this.completeMainMove(side);
+    const endRes = this.finishPowerResolution(side);
     return { ok: true, skipped: true, ...endRes };
   }
 
   advanceTurn() {
+    this.powerResumeState = null;
     if (this.heldDiscardCard) {
       this.discardPile.push(this.heldDiscardCard);
       this.heldDiscardCard = null;
@@ -714,6 +773,7 @@ export class DutchGame {
   }
 
   finishRound(endReason = 'dutch', actor = null) {
+    this.powerResumeState = null;
     if (this.heldDiscardCard) {
       this.discardPile.push(this.heldDiscardCard);
       this.heldDiscardCard = null;

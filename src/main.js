@@ -1,7 +1,7 @@
-import { sound } from './audio.js?v=5';
-import { BOT_CONFIGS, DutchBot } from './bot.js?v=5';
-import { ALLOWED_CARD_COUNTS, DutchGame } from './game.js?v=5';
-import { DutchUI } from './ui.js?v=5';
+import { sound } from './audio.js?v=6';
+import { BOT_CONFIGS, DutchBot } from './bot.js?v=6';
+import { ALLOWED_CARD_COUNTS, DutchGame } from './game.js?v=6';
+import { DutchUI } from './ui.js?v=6';
 
 const POST_MOVE_BURN_WINDOW_MS = 2250;
 const FINAL_BURN_WINDOW_MS = 3600;
@@ -279,6 +279,9 @@ class DutchApp {
         return;
       }
       if (this.game.phase === 'playing' && this.game.subphase === 'final_burn') {
+        if (this.tryBotReactiveFinalBurn()) {
+          return;
+        }
         const res = this.game.finishFinalBurn();
         this.ui.render(this.game);
         if (res.roundEnded) this.onRoundFinished();
@@ -286,11 +289,55 @@ class DutchApp {
     }, delayMs);
   }
 
+  tryBotReactiveFinalBurn() {
+    const botSlot = this.bot.findReactiveFinalBurnSlot(this.game);
+    if (botSlot === null || botSlot === undefined) return false;
+
+    const slotRect = this.ui.getRect(this.ui.getSlotElement('bot', botSlot));
+    const card = this.game.slots.bot[botSlot];
+    const { res } = this.bot.executeStep(this.game, { type: 'burn', slotIndex: botSlot });
+    if (!res?.ok || !res.matched) return false;
+
+    const dur = 620;
+    this.ui.markArriving('discard', dur - 25, () => this.ui.render(this.game));
+    this.ui.render(this.game);
+    this.ui.animate3DFlight({
+      from: slotRect,
+      to: this.ui.el.discardPileMount,
+      card,
+      backColor: 'blue',
+      startFace: 'back',
+      endFace: 'front',
+      durationMs: dur,
+      arcY: 28,
+      peakScale: 1.24,
+      isBot: true,
+    });
+    sound.burnSuccess();
+
+    if (this.game.phase === 'round_over' || res.roundEnded) {
+      setTimeout(() => this.onRoundFinished(), dur);
+      return true;
+    }
+    if (this.game.turn === 'bot') {
+      // Bot triggered Q or J power via its final burn!
+      const cfg = BOT_CONFIGS[this.game.difficulty] || BOT_CONFIGS.medium;
+      this.scheduleBotStep(Math.max(cfg.stepDelayMs, dur + 220));
+      return true;
+    }
+    // Give player another short window in case the bot's newly burned card matches one of theirs!
+    this.scheduleFinalBurnEnd(2400);
+    return true;
+  }
+
   finishFinalBurnImmediately() {
     if (this.game.phase !== 'playing' || this.game.subphase !== 'final_burn') return;
     if (this.finalBurnTimer) {
       clearTimeout(this.finalBurnTimer);
       this.finalBurnTimer = null;
+    }
+    if (this.tryBotReactiveFinalBurn()) {
+      return;
     }
     const res = this.game.finishFinalBurn();
     this.ui.render(this.game);
@@ -490,6 +537,9 @@ class DutchApp {
     if (res.powerTriggered) {
       sound.powerTrigger();
     } else {
+      if (res.jackBlockedByDutch) {
+        this.ui.showToast('DUTCH chroni karty przed Waletem');
+      }
       sound.discard();
     }
 
@@ -550,6 +600,9 @@ class DutchApp {
     if (res.powerTriggered) {
       sound.powerTrigger();
     } else {
+      if (res.jackBlockedByDutch) {
+        this.ui.showToast('DUTCH chroni karty przed Waletem');
+      }
       sound.swapPlayer();
     }
 
@@ -613,7 +666,14 @@ class DutchApp {
       peakScale: 1.2,
     });
 
-    sound.swapPlayer();
+    if (res.powerTriggered) {
+      sound.powerTrigger();
+    } else {
+      if (res.jackBlockedByDutch) {
+        this.ui.showToast('DUTCH chroni karty przed Waletem');
+      }
+      sound.swapPlayer();
+    }
     this.afterStateTransition(res, dur);
   }
 
@@ -649,6 +709,16 @@ class DutchApp {
         this.clearTimers();
         setTimeout(() => this.onRoundFinished(), dur);
         return;
+      }
+
+      // If burning a Q or J activated its special power, pause timers so player can use the power!
+      if (res.powerTriggered) {
+        this.clearTimers();
+        sound.powerTrigger();
+        return;
+      }
+      if (res.jackBlockedByDutch) {
+        this.ui.showToast('DUTCH chroni karty przed Waletem');
       }
 
       // Reset window if burning right after own move or during final-burn window!

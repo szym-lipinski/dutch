@@ -1,5 +1,5 @@
-import { BOT_CONFIGS } from './bot.js?v=5';
-import { MATCH_TARGET_POINTS } from './game.js?v=5';
+import { BOT_CONFIGS } from './bot.js?v=6';
+import { MATCH_TARGET_POINTS } from './game.js?v=6';
 
 /**
  * Traditional playing-card pip coordinates [x%, y%, inverted?] for ranks 2–10.

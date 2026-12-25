@@ -1,4 +1,4 @@
-import { createDeck } from './game.js?v=5';
+import { createDeck } from './game.js?v=6';
 
 const FULL_REFERENCE_DECK = createDeck();
 
@@ -7,47 +7,51 @@ export const BOT_CONFIGS = {
     key: 'easy',
     label: 'Łatwy',
     subtitle: 'Spokojny',
-    stepDelayMs: 980,
-    forgetChance: 0.25,
-    burnChance: 0.42,
-    postMoveBurnChance: 0.22,
-    selfBurnCombo: false,
-    powerChainSwap: false,
+    stepDelayMs: 920,
+    forgetChance: 0.1,
+    burnChance: 0.72,
+    postMoveBurnChance: 0.65,
+    selfBurnCombo: true,
+    powerChainSwap: true,
     cardCounting: false,
     defensiveDiscard: false,
-    trackPlayerDiscardMaxPts: -1, // doesn't track player pickups
+    trackPlayerDiscardMaxPts: 3,
     trackPlayerSwappedSlots: false,
     smartJackSteal: false,
-    dutchSafetyMargin: 0.4,
-    dutchMaxPointsBase: 4,
-    allowOneUnknownDutch: false,
-    fallbackUnknownPts: 6.7,
+    maxUnknownReplaceDeckBase: 4,
+    maxUnknownReplaceDiscard: 3,
+    dutchLeadRequired: 2.6,
+    dutchMaxPointsPerCard: 1.75,
+    allowTightOneUnknownDutch: false,
+    fallbackUnknownPts: 6.54,
   },
   medium: {
     key: 'medium',
     label: 'Średni',
-    subtitle: 'Klasyczny',
-    stepDelayMs: 860,
-    forgetChance: 0.03,
-    burnChance: 0.92,
-    postMoveBurnChance: 0.88,
+    subtitle: 'Mocny',
+    stepDelayMs: 820,
+    forgetChance: 0.02,
+    burnChance: 0.96,
+    postMoveBurnChance: 0.95,
     selfBurnCombo: true,
     powerChainSwap: true,
     cardCounting: true,
     defensiveDiscard: false,
-    trackPlayerDiscardMaxPts: 3, // remembers when player grabs a 0–3 card from discard
+    trackPlayerDiscardMaxPts: 6,
     trackPlayerSwappedSlots: true,
     smartJackSteal: true,
-    dutchSafetyMargin: 1.4,
-    dutchMaxPointsBase: 6,
-    allowOneUnknownDutch: false,
-    fallbackUnknownPts: 6.4,
+    maxUnknownReplaceDeckBase: 5,
+    maxUnknownReplaceDiscard: 4,
+    dutchLeadRequired: 1.9,
+    dutchMaxPointsPerCard: 2.3,
+    allowTightOneUnknownDutch: false,
+    fallbackUnknownPts: 6.54,
   },
   hard: {
     key: 'hard',
     label: 'Trudny',
-    subtitle: 'Taktyk',
-    stepDelayMs: 780,
+    subtitle: 'Arcymistrz',
+    stepDelayMs: 760,
     forgetChance: 0,
     burnChance: 1.0,
     postMoveBurnChance: 1.0,
@@ -55,13 +59,15 @@ export const BOT_CONFIGS = {
     powerChainSwap: true,
     cardCounting: true,
     defensiveDiscard: true,
-    trackPlayerDiscardMaxPts: 13, // tracks every visible card player takes or reveals
+    trackPlayerDiscardMaxPts: 13,
     trackPlayerSwappedSlots: true,
     smartJackSteal: true,
-    dutchSafetyMargin: 2.1,
-    dutchMaxPointsBase: 8,
-    allowOneUnknownDutch: true,
-    fallbackUnknownPts: 6.2,
+    maxUnknownReplaceDeckBase: 5,
+    maxUnknownReplaceDiscard: 4,
+    dutchLeadRequired: 1.55,
+    dutchMaxPointsPerCard: 2.3,
+    allowTightOneUnknownDutch: true,
+    fallbackUnknownPts: 6.54,
   },
 };
 
@@ -86,19 +92,10 @@ function shiftSetAfterSplice(set, removedIndex) {
 }
 
 /**
- * Advanced, 100% honest memory & tactical AI for Dutch.
- * Never reads face-down cards directly — uses only legitimately observed information:
- * - Its initial 2 peeked cards at round start
- * - Cards it draws, swaps, or peeks via Queen (`Q`)
- * - Visible discard pile history (card counting of remaining unseen deck distribution!)
- * - Player behavioral signals (which slots the player actively chose to swap into vs left untouched,
- *   cards the player visibly picked up from the discard pile, failed-burn reveals, and Jack swaps!)
- * - Multi-step combos:
- *   1) Post-move burns (throwing a matching card right after its own swap/discard!)
- *   2) Intentional self-burn combos (discarding a drawn rank `R` when holding a known `R` in hand,
- *      or swapping out one duplicate `R` so it can immediately burn its second `R`!)
- *   3) Power-chain swaps (swapping out a known `Q` or `J` from its own hand during a deck draw to trigger bonus powers!)
- *   4) Defensive discarding (avoiding ranks the player is known to hold, preferring dead ranks!)
+ * Grandmaster-level, 100% honest tactical AI for Dutch.
+ * Uses only legitimately observed cards, full unseen-deck card counting, multi-burn & self-burn combos,
+ * Q/J power-extraction swaps from both deck and discard, surgical Jack double-swings, and realistic
+ * opponent final-turn projection when timing DUTCH calls.
  */
 export class DutchBot {
   constructor(difficulty = 'medium', rng = Math.random) {
@@ -106,7 +103,7 @@ export class DutchBot {
     this.setDifficulty(difficulty);
     this.ownMemory = new Map(); // slotIndex -> Card
     this.playerMemory = new Map(); // slotIndex -> Card
-    this.playerDeckSwappedSlots = new Set(); // player slots replaced with a chosen deck card (likely low!)
+    this.playerDeckSwappedSlots = new Set();
     this.initialPeekedBotIndices = [];
   }
 
@@ -162,7 +159,6 @@ export class DutchBot {
         this.playerMemory.delete(event.slotIndex);
       }
     } else if (event.type === 'player_swap_deck') {
-      // Unknown card from deck, but player CHOSE to keep it -> likely a low card!
       this.playerMemory.delete(event.slotIndex);
       if (this.cfg.trackPlayerSwappedSlots) {
         this.playerDeckSwappedSlots.add(event.slotIndex);
@@ -201,10 +197,6 @@ export class DutchBot {
     }
   }
 
-  /**
-   * Card-counting helper: computes exact expected point value of an unseen card
-   * and counts how many copies of each rank are already visibly accounted for!
-   */
   analyzeUnseenPool(game) {
     if (!this.cfg.cardCounting) {
       return {
@@ -268,31 +260,49 @@ export class DutchBot {
 
   estimatePlayerScore(game, pool) {
     const active = game.getActiveIndices('player');
+    const slotEstimates = [];
     let knownSum = 0;
-    let swappedUnknownCount = 0;
-    let untouchedUnknownCount = 0;
+    let unknownCount = 0;
+
+    const swappedEst = Math.min(2.75, pool.expectedUnknownPts * 0.45);
+    const untouchedEst = Math.max(4.7, pool.expectedUnknownPts - Math.min(1.1, game.turnNumber * 0.05));
 
     for (const idx of active) {
       const mem = this.playerMemory.get(idx);
       if (mem) {
         knownSum += mem.points;
-      } else if (this.cfg.trackPlayerSwappedSlots && this.playerDeckSwappedSlots.has(idx)) {
-        swappedUnknownCount += 1;
+        slotEstimates.push(mem.points);
       } else {
-        untouchedUnknownCount += 1;
+        unknownCount += 1;
+        if (this.cfg.trackPlayerSwappedSlots && this.playerDeckSwappedSlots.has(idx)) {
+          slotEstimates.push(swappedEst);
+        } else {
+          slotEstimates.push(untouchedEst);
+        }
       }
     }
 
-    // Cards a player chose to keep from the deck average ~2.5 pts; untouched cards average the unseen pool (~6.3 pts)
-    const swappedEst = Math.min(2.7, pool.expectedUnknownPts * 0.45);
-    const untouchedEst = Math.max(4.0, pool.expectedUnknownPts - Math.min(1.6, game.turnNumber * 0.06));
+    const currentExpected = slotEstimates.reduce((a, b) => a + b, 0);
+
+    // Model what the player can realistically achieve in their 1 final turn:
+    // On 1 random draw (or taking topDiscard if low!), player replaces their single worst slot ~60% of the time
+    // with an average ~3.1-pt improvement (or burns a card ~12% of the time).
+    let projectedAfterFinalTurn = currentExpected;
+    if (slotEstimates.length > 0) {
+      const worstPlayerSlot = Math.max(...slotEstimates);
+      const topD = game.getTopDiscard();
+      const guaranteedDiscardOption = topD ? topD.points : 99;
+      const expectedIncomingOnFinalTurn = Math.min(guaranteedDiscardOption, 3.6);
+      const singleTurnImprovement = Math.max(1.2, (worstPlayerSlot - expectedIncomingOnFinalTurn) * 0.72);
+      projectedAfterFinalTurn = Math.max(0, currentExpected - singleTurnImprovement);
+    }
 
     return {
       activeCount: active.length,
       knownSum,
-      unknownCount: swappedUnknownCount + untouchedUnknownCount,
-      estimatedTotal:
-        knownSum + swappedUnknownCount * swappedEst + untouchedUnknownCount * untouchedEst,
+      unknownCount,
+      estimatedTotal: currentExpected,
+      projectedAfterFinalTurn,
     };
   }
 
@@ -314,69 +324,83 @@ export class DutchBot {
     return null;
   }
 
-  /**
-   * Scores how beneficial it is to replace `slotIndex` with a card worth `incomingPoints`.
-   * Accounts for:
-   * - Direct point savings
-   * - Self-burn combo bonus! (If throwing `oldCard` onto discard lets bot IMMEDIATELY burn another known copy of `oldCard.rank`!)
-   * - Power-chain bonus! (If `fromDeck === true` and `oldCard` is `Q` or `J`, throwing it activates Queen Peek or Jack Swap!)
-   * - Defensive discard safety! (Avoid throwing a rank the player is known to hold; prefer ranks mostly dead in discard!)
-   */
   evaluateSlotReplacement(game, slotIndex, incomingCard, { fromDiscard = false, pool }) {
     const isFinalChance = game.dutchCaller === 'player';
     const incomingPts = incomingCard.points;
     const knownOld = this.ownMemory.get(slotIndex) || null;
+    const ownUnknownTotal = game
+      .getActiveIndices('bot')
+      .filter((i) => !this.ownMemory.has(i)).length;
 
     let baseOldValue = knownOld ? knownOld.points : pool.expectedUnknownPts;
 
-    // Be cautious replacing an unknown slot with a mediocre card (5+) unless it's final turn desperation
     if (!knownOld) {
-      const maxAcceptableUnknownReplace = fromDiscard ? 3 : isFinalChance ? 5 : 4;
-      if (incomingPts > maxAcceptableUnknownReplace) {
+      // Only accept a 5 into an unknown slot when we still have >= 3 unknown slots (e.g. 6/8-card game) or on final turn!
+      const deckUnknownCap =
+        ownUnknownTotal >= 3
+          ? this.cfg.maxUnknownReplaceDeckBase + 1
+          : this.cfg.maxUnknownReplaceDeckBase;
+      const maxUnknownAccept = fromDiscard
+        ? ownUnknownTotal >= 3
+          ? this.cfg.maxUnknownReplaceDiscard
+          : Math.min(3, this.cfg.maxUnknownReplaceDiscard)
+        : isFinalChance
+        ? Math.max(5, Math.floor(pool.expectedUnknownPts))
+        : deckUnknownCap;
+
+      if (incomingPts > maxUnknownAccept) {
         return -999;
       }
-      // Small information-gain bonus for converting an unknown slot into a known low card!
-      baseOldValue += isFinalChance ? 0.4 : 1.15;
+
+      // Discovery bonus: turning an unknown slot into a known low card unlocks burns,
+      // lets us call DUTCH confidently, and ~15% of the time flips out a hidden Q/J for a bonus power!
+      const discoveryBonus = isFinalChance ? 0.45 : fromDiscard ? 1.25 : 1.85;
+      baseOldValue += discoveryBonus;
+    } else {
+      // When replacing a KNOWN card, don't waste a turn on a tiny 1-pt upgrade like 5->4 unless incoming <= 2
+      // (or unless throwing knownOld triggers a self-burn combo or Q/J power!).
+      const hasCombo =
+        (this.cfg.selfBurnCombo && this.countKnownOwnRank(game, knownOld.rank, slotIndex) > 0) ||
+        (this.cfg.powerChainSwap && Boolean(knownOld.power));
+      if (!isFinalChance && !hasCombo && incomingPts >= 3 && knownOld.points - incomingPts < 2) {
+        return -999;
+      }
     }
 
     let netGain = baseOldValue - incomingPts;
 
     if (knownOld) {
-      // 1) SELF-BURN COMBO: If bot ALSO holds another known card of `knownOld.rank`,
-      // throwing `knownOld` onto the discard pile lets bot burn the duplicate immediately in `post_move`!
+      // 1) SELF-BURN COMBO: Throwing `knownOld` onto discard lets bot IMMEDIATELY burn any other known copy of `knownOld.rank`!
       if (this.cfg.selfBurnCombo) {
         const extraCopies = this.countKnownOwnRank(game, knownOld.rank, slotIndex);
         if (extraCopies > 0) {
-          // Huge gain: we ALSO eliminate `extraCopies * knownOld.points` AND reduce card count!
-          netGain += extraCopies * (knownOld.points + 2.6);
+          netGain += extraCopies * (knownOld.points + 3.4);
+          if (knownOld.power) netGain += 2.8;
         }
       }
 
-      // 2) POWER-CHAIN BONUS: On a deck draw, throwing out a known Q or J from our own hand triggers its power!
-      if (!fromDiscard && this.cfg.powerChainSwap) {
-        const canTriggerQueen =
-          knownOld.power === 'peek' && !(game.dutchCaller !== null && game.finalTurnPending);
-        const canTriggerJack = knownOld.power === 'swap' && game.isJackAllowedNow();
-
-        if (canTriggerQueen) {
-          const ownUnknowns = game
-            .getActiveIndices('bot')
-            .filter((i) => i !== slotIndex && !this.ownMemory.has(i)).length;
-          netGain += ownUnknowns > 0 ? 3.4 : 1.6;
-        } else if (canTriggerJack) {
-          netGain += 3.2;
+      // 2) POWER-CHAIN BONUS: Throwing a known Q or J from our hand triggers its power (from BOTH deck AND discard swaps!)
+      if (this.cfg.powerChainSwap && knownOld.power) {
+        const samePowerFromDiscard = fromDiscard && incomingCard.power === knownOld.power;
+        if (!samePowerFromDiscard) {
+          if (knownOld.power === 'peek') {
+            const otherUnknowns = game
+              .getActiveIndices('bot')
+              .filter((i) => i !== slotIndex && !this.ownMemory.has(i)).length;
+            netGain += otherUnknowns > 0 ? 4.5 : 2.1;
+          } else if (knownOld.power === 'swap' && game.isJackAllowedNow()) {
+            netGain += 4.8;
+          }
         }
       }
 
-      // 3) DEFENSIVE DISCARDING (Hard):
-      // Don't feed the player a rank we KNOW the player holds (they'll drag-burn it!).
-      // Prefer throwing ranks that already have 2–3 copies dead in the discard pile!
+      // 3) DEFENSIVE DISCARDING: Don't feed the player a rank we know they hold!
       if (this.cfg.defensiveDiscard && !isFinalChance) {
         if (pool.playerKnownRanks.has(knownOld.rank)) {
-          netGain -= 4.2;
+          netGain -= 4.8;
         } else {
           const deadCopies = pool.seenRankCounts.get(knownOld.rank) || 0;
-          netGain += deadCopies * 0.35;
+          netGain += deadCopies * 0.42;
         }
       }
     }
@@ -388,8 +412,7 @@ export class DutchBot {
     const active = game.getActiveIndices('bot');
     if (active.length === 0) return null;
 
-    // Never pick up a mediocre/high card from discard unless it triggers a huge self-burn combo or replaces an 11–13 card
-    const minRequiredGain = fromDiscard ? 2.6 : 0.85;
+    const minRequiredGain = fromDiscard ? 2.5 : 1.0;
 
     let bestIdx = null;
     let bestScore = -999;
@@ -413,38 +436,38 @@ export class DutchBot {
 
   shouldCallDutchNow(game, pool) {
     if (game.dutchCaller !== null) return false;
-    if (game.turnNumber < Math.max(2, game.cardCount - 2)) return false;
+    if (game.turnNumber < 2) return false;
 
     const own = this.estimateOwnScore(game, pool);
     const opp = this.estimatePlayerScore(game, pool);
 
-    // 0 or 1 points with all cards known is almost unbeatable — call immediately!
-    if (own.unknownCount === 0 && own.knownSum <= 1) {
+    // 0, 1, or 2 total points with 0 unknowns is an instant killer DUTCH call!
+    if (own.unknownCount === 0 && own.knownSum <= 2) {
       return true;
     }
 
-    const cardScaleBonus = Math.max(0, game.cardCount - 4) * 1.4;
-    const lateBonus = Math.max(0, Math.floor((game.turnNumber - (15 + game.cardCount * 2)) / 5));
-    const maxCallPts = this.cfg.dutchMaxPointsBase + cardScaleBonus + lateBonus;
+    const lateUrgency = Math.max(0, (game.turnNumber - (13 + game.cardCount * 1.8)) * 0.35);
+    const maxComfortPts =
+      Math.round(Math.max(4, own.activeCount * this.cfg.dutchMaxPointsPerCard)) +
+      Math.floor(lateUrgency);
 
-    // Case A: Bot knows ALL of its remaining cards
     if (own.unknownCount === 0) {
       if (
-        own.knownSum <= maxCallPts &&
-        own.knownSum + this.cfg.dutchSafetyMargin <= opp.estimatedTotal + lateBonus * 0.45
+        own.knownSum <= maxComfortPts &&
+        own.knownSum + this.cfg.dutchLeadRequired <= opp.projectedAfterFinalTurn + lateUrgency * 0.4
       ) {
         return true;
       }
     }
 
-    // Case B (Hard): Bot has 1 unknown card, super low known sum (0–2 pts), fewer or equal cards than player,
-    // and strong expected lead over player
+    // Tight 1-unknown call ONLY when holding <= 2 cards and known card is 0 pts (e.g. [0, ?] vs 4+ player cards!)
     if (
-      this.cfg.allowOneUnknownDutch &&
+      this.cfg.allowTightOneUnknownDutch &&
       own.unknownCount === 1 &&
-      own.knownSum <= 2 + Math.min(2, lateBonus) &&
-      own.activeCount <= opp.activeCount &&
-      own.estimatedTotal + this.cfg.dutchSafetyMargin + 1.1 <= opp.estimatedTotal
+      own.activeCount <= 2 &&
+      own.knownSum === 0 &&
+      opp.activeCount >= 3 &&
+      own.estimatedTotal + this.cfg.dutchLeadRequired + 1.5 <= opp.projectedAfterFinalTurn
     ) {
       return true;
     }
@@ -452,11 +475,22 @@ export class DutchBot {
     return false;
   }
 
+  /**
+   * Checks if bot has a reactive burn during `final_burn` (when player finished their final move
+   * onto a rank the bot knows it holds, and bot's hand isn't locked!).
+   */
+  findReactiveFinalBurnSlot(game) {
+    if (game.phase !== 'playing' || game.subphase !== 'final_burn') return null;
+    if (game.dutchCaller === 'bot' && !game.chaosMode) return null;
+    if (this.rng() > this.cfg.postMoveBurnChance) return null;
+    const topDiscard = game.getTopDiscard();
+    if (!topDiscard) return null;
+    return this.findKnownMatchingSlot(game, topDiscard.rank);
+  }
+
   decideNextStep(game) {
     if (game.phase !== 'playing' || game.turn !== 'bot') return null;
 
-    // POST-MOVE COMBO PHASE: Right after bot's swap/discard/power, check if bot knows
-    // a matching card in its row to immediately burn onto the card now sitting on top of discard!
     if (game.subphase === 'post_move') {
       const topDiscard = game.getTopDiscard();
       if (topDiscard && this.rng() <= this.cfg.postMoveBurnChance) {
@@ -473,7 +507,6 @@ export class DutchBot {
     if (game.subphase === 'choose') {
       this.applyMemoryDecay(game);
 
-      // 1) Burn any known card matching the current top discard!
       const topDiscard = game.getTopDiscard();
       if (topDiscard && this.rng() <= this.cfg.burnChance) {
         const matchIdx = this.findKnownMatchingSlot(game, topDiscard.rank);
@@ -482,12 +515,10 @@ export class DutchBot {
         }
       }
 
-      // 2) Check if calling "DUTCH!" is optimal right now
       if (this.shouldCallDutchNow(game, pool)) {
         return { type: 'call_dutch' };
       }
 
-      // 3) Evaluate taking the visible top discard card
       if (topDiscard) {
         const target = this.pickBestSlotToReplace(game, topDiscard, {
           fromDiscard: true,
@@ -498,32 +529,28 @@ export class DutchBot {
         }
       }
 
-      // 4) Otherwise draw from stockpile
       return { type: 'draw_deck' };
     }
 
     if (game.subphase === 'drawn_deck' && game.drawnCard) {
       const card = game.drawnCard;
 
-      // TACTICAL COMBO 1: Self-Burn via Discard!
-      // If we drew a card of rank `R` (worth >= 2 pts) and we KNOW we already hold rank `R` in our slots,
-      // discarding this drawn `R` lets us IMMEDIATELY burn our own `R` in `post_move` — shrinking our hand by 1 card!
-      if (this.cfg.selfBurnCombo && card.points >= 2) {
+      // Self-burn combo: discard drawn rank `R` so we immediately burn our known `R` in `post_move`!
+      if (this.cfg.selfBurnCombo && card.points >= 1) {
         const matchingOwnIdx = this.findKnownMatchingSlot(game, card.rank);
         if (matchingOwnIdx !== null) {
-          return { type: 'discard_drawn' };
+          if (card.points >= 2 || game.getActiveCardCount('bot') <= 3) {
+            return { type: 'discard_drawn' };
+          }
         }
       }
 
-      // TACTICAL COMBO 2: Drawn Q or J -> discard to trigger Queen Peek or Jack Blind Swap!
-      const canUseQueen =
-        card.power === 'peek' && !(game.dutchCaller !== null && game.finalTurnPending);
+      const canUseQueen = card.power === 'peek';
       const canUseJack = card.power === 'swap' && game.isJackAllowedNow();
       if (canUseQueen || canUseJack) {
         return { type: 'discard_drawn' };
       }
 
-      // Otherwise evaluate best slot replacement (including duplicate-throw combos & Q/J power-chain swaps!)
       const target = this.pickBestSlotToReplace(game, card, {
         fromDiscard: false,
         pool,
@@ -546,7 +573,6 @@ export class DutchBot {
   }
 
   decideQueenAction(game) {
-    // Priority 1: Peek bot's own unknown slots so bot has 100% knowledge for burns & calling DUTCH!
     const ownActive = game.getActiveIndices('bot');
     const ownUnknown = ownActive.filter((idx) => !this.ownMemory.has(idx));
     if (ownUnknown.length > 0) {
@@ -554,8 +580,6 @@ export class DutchBot {
       return { type: 'queen_peek', targetSide: 'bot', targetIndex: idx };
     }
 
-    // Priority 2: Bot knows ALL its own cards -> scout player's cards for Jack steals & Dutch math!
-    // Prefer peeking slots the player actively kept from the deck (most likely 0–3 pts!)
     const playerActive = game.getActiveIndices('player');
     const playerUnknown = playerActive.filter((idx) => !this.playerMemory.has(idx));
     if (playerUnknown.length > 0 && this.difficulty !== 'easy') {
@@ -581,23 +605,29 @@ export class DutchBot {
     }
 
     const chaosFinalRaid = game.chaosMode && game.dutchCaller === 'player';
+    const topDiscardRank = game.getTopDiscard()?.rank || null;
 
-    // 1) Pick bot's worst slot to give away (highest known points, or unknown slot if all known cards are great!)
     let giveIdx = null;
-    let giveEstPts = -1;
+    let giveScore = -999;
+
     for (const idx of ownActive) {
       const mem = this.ownMemory.get(idx);
+      if (mem && this.cfg.selfBurnCombo && mem.rank === topDiscardRank && ownActive.length > 1) {
+        continue;
+      }
       const pts = mem ? mem.points : pool.expectedUnknownPts;
-      if (pts > giveEstPts) {
-        giveEstPts = pts;
+      const certaintyBonus = mem && mem.points >= 8 ? 0.65 : 0;
+      const candidateScore = pts + certaintyBonus;
+      if (candidateScore > giveScore) {
+        giveScore = candidateScore;
         giveIdx = idx;
       }
     }
 
-    // 2) Pick player's best (lowest-point) slot to steal!
-    // Uses exact memory first (e.g. a 0-pt Red King or Ace the player took or bot peeked with Queen),
-    // and avoids slots where bot ALREADY dumped a high card!
-    // Next prefers slots the player deliberately kept from a deck draw (~2.4 pts), then untouched slots.
+    if (giveIdx === null) giveIdx = ownActive[0];
+    const giveMem = this.ownMemory.get(giveIdx);
+    const giveEstPts = giveMem ? giveMem.points : pool.expectedUnknownPts;
+
     let takeIdx = null;
     let takeEstPts = Infinity;
     for (const idx of playerActive) {
@@ -606,11 +636,11 @@ export class DutchBot {
       if (mem) {
         pts = mem.points;
       } else if (chaosFinalRaid) {
-        pts = this.playerDeckSwappedSlots.has(idx) ? 1.2 : 2.1;
+        pts = this.playerDeckSwappedSlots.has(idx) ? 1.1 : 2.0;
       } else if (this.cfg.trackPlayerSwappedSlots && this.playerDeckSwappedSlots.has(idx)) {
-        pts = 2.4;
+        pts = 2.5;
       } else {
-        pts = Math.max(4.4, pool.expectedUnknownPts - 0.8);
+        pts = Math.max(4.5, pool.expectedUnknownPts - 0.7);
       }
 
       if (pts < takeEstPts) {
@@ -619,14 +649,12 @@ export class DutchBot {
       }
     }
 
-    const minGiveThreshold = chaosFinalRaid ? 4.0 : takeEstPts <= 1 ? 4.5 : 5.8;
-    const minNetAdvantage = chaosFinalRaid ? 1.8 : 2.2;
+    const minNetSingleSideGain = chaosFinalRaid ? 1.2 : 1.5;
 
     if (
       giveIdx !== null &&
       takeIdx !== null &&
-      giveEstPts >= minGiveThreshold &&
-      giveEstPts - takeEstPts >= minNetAdvantage
+      giveEstPts - takeEstPts >= minNetSingleSideGain
     ) {
       return { type: 'jack_swap', playerIndex: takeIdx, botIndex: giveIdx };
     }

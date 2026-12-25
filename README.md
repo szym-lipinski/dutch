@@ -14,8 +14,8 @@ Turowa przeglądarkowa gra karciana pamięci, taktyki i blefu w stylistyce proje
    - **Król Czerwony (`K♥`, `K♦`)**: **0 pkt** (najlepsza karta w grze!)
    - **As (`A`)**: **1 pkt**
    - **Karty `2`–`10`**: wartość nominalna (**2–10 pkt**)
-   - **Walet (`J`)**: **11 pkt** · *Moc przy odrzuceniu w turze z talii:* **Zamiana w ciemno** jednej Twojej karty z jedną kartą przeciwnika (z animacją orbitalnej zamiany 3D)
-   - **Dama (`Q`)**: **12 pkt** · *Moc przy odrzuceniu w turze z talii:* **Podgląd** jednej wybranej zakrytej karty na stole (z animacją uniesienia karty)
+   - **Walet (`J`)**: **11 pkt** · *Moc przy każdym wyrzuceniu na środek (odrzucenie z talii, wymiana kartą z talii lub stosu, a także zrzucenie pasującej pary):* **Zamiana w ciemno** jednej Twojej karty z jedną kartą przeciwnika
+   - **Dama (`Q`)**: **12 pkt** · *Moc przy każdym wyrzuceniu na środek (odrzucenie z talii, wymiana kartą z talii lub stosu, a także zrzucenie pasującej pary):* **Podgląd** jednej wybranej zakrytej karty na stole
    - **Król Czarny (`K♠`, `K♣`)**: **13 pkt**
 6. **Przebieg rozgrywki:**
    - **Zrzucanie kart (przed ruchem i od razu po własnym ruchu):** przeciągnij swoją pasującą zakrytą kartę na środek stołu! Po udanym zrzucie pozostałe karty automatycznie się środkują; pomyłka oznacza **+1 zakrytą kartę karną**.
