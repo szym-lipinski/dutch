@@ -3,19 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>dutch — gra karciana</title>
+    <title>dutch — gra karciana (1–4 graczy)</title>
     <meta
       name="description"
-      content="dutch to turowa przeglądarkowa gra karciana pamięci, taktyki i blefu."
+      content="dutch to turowa przeglądarkowa gra karciana pamięci, taktyki i blefu — graj z botem lub ze znajomymi online (2–4 graczy)."
     />
     <link
       rel="icon"
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='10' y='4' width='44' height='56' rx='6' fill='%23fdfbf6' stroke='%23c8a45a' stroke-width='3'/%3E%3Ctext x='32' y='43' font-family='Georgia,serif' font-size='32' font-weight='700' text-anchor='middle' fill='%23be1e2d'%3EK%E2%99%A5%3C/text%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="./style.css?v=6" />
+    <link rel="stylesheet" href="./style.css?v=8" />
   </head>
-  <body data-card-count="4">
+  <body data-card-count="4" data-opp-count="1">
     <div id="fx-layer" class="fx-layer" aria-hidden="true"></div>
 
     <!-- Dedicated Magnified Queen Peek Overlay (card lifts from its slot to center!) -->
@@ -78,12 +78,20 @@
             </text>
           </svg>
           <span class="brand-name">dutch</span>
+          <button
+            id="room-code-pill"
+            class="room-code-top-pill hidden"
+            type="button"
+            title="Kliknij, aby skopiować kod pokoju"
+          >
+            Pokój: <strong id="room-code-top-val">----</strong>
+          </button>
           <span id="chaos-topbar-badge" class="chaos-pill hidden" title="Wariant Chaosu">
             🔥 Chaos
           </span>
         </div>
 
-        <div class="scoreboard" aria-live="polite">
+        <div id="scoreboard" class="scoreboard" aria-live="polite">
           <div id="pill-player" class="score-pill score-player">
             <span id="player-score-label" class="score-label">Ty</span>
             <strong id="player-score">4</strong>
@@ -120,21 +128,16 @@
           </button>
           <button id="btn-rules" class="text-btn" type="button">Zasady</button>
           <button id="btn-restart" class="text-btn" type="button">Nowa gra</button>
+          <button id="btn-leave-online" class="text-btn btn-leave-online hidden" type="button">
+            Opuść pokój
+          </button>
         </div>
       </header>
 
       <main class="board" id="board">
-        <!-- Bot Zone (clean, no status narration) -->
-        <section class="zone bot-zone" aria-label="Karty przeciwnika">
-          <div class="zone-header">
-            <div class="zone-title">
-              <span class="dot dot-bot"></span>
-              <span id="opponent-zone-name">Bot</span>
-              <span id="bot-difficulty-badge" class="pill-tag">Średni</span>
-              <span id="bot-dutch-tag" class="dutch-lock-tag hidden">DUTCH!</span>
-            </div>
-          </div>
-          <div id="bot-slots" class="slots-row bot-slots-row"></div>
+        <!-- Opponents Zone: supports 1 opponent (Bot or 1v1) OR 2–3 opponents side-by-side (3–4 players online) -->
+        <section class="zone opponents-zone" id="opponents-zone" aria-label="Karty przeciwników">
+          <div id="opponents-grid" class="opponents-grid" data-opp-count="1"></div>
         </section>
 
         <!-- Center Casino Table Zone -->
@@ -143,7 +146,7 @@
             <div class="table-surface" id="table-surface">
               <span id="toast-banner" class="toast-banner" role="status" aria-live="polite"></span>
 
-              <!-- Minimal prompt bar ONLY during initial 2-card selection or Q/J powers -->
+              <!-- Minimal prompt bar ONLY during initial 2-card selection, final_burn, or Q/J powers -->
               <div id="stage-callout" class="stage-callout hidden" role="status" aria-live="polite">
                 <strong id="stage-callout-title">Możesz podejrzeć jedną kartę</strong>
                 <div class="stage-callout-actions" id="stage-callout-actions"></div>
@@ -195,12 +198,13 @@
           </div>
         </section>
 
-        <!-- Player Zone (clean, centered cards) -->
+        <!-- Local Player Zone (always at bottom, red guilloché backs) -->
         <section class="zone player-zone" id="player-zone" aria-label="Twoje karty">
           <div class="zone-header player-zone-header">
             <div class="zone-title">
               <span class="dot dot-player"></span>
               <span id="player-zone-name">Ty</span>
+              <span id="player-host-badge" class="pill-tag pill-host hidden">👑 Host</span>
               <span id="player-dutch-tag" class="dutch-lock-tag is-player hidden">DUTCH!</span>
             </div>
           </div>
@@ -209,7 +213,7 @@
       </main>
     </div>
 
-    <!-- Start Overlay -->
+    <!-- Start Overlay (Choose Mode: Bot vs Private Online Room 2–4 Players) -->
     <div id="start-overlay" class="modal-backdrop">
       <div class="modal-card start-card">
         <div class="hero-logo">
@@ -267,65 +271,268 @@
           Zbierz jak najmniej punktów na zakrytych kartach i zawołaj <strong>DUTCH!</strong>
         </p>
 
-        <div class="difficulty-block">
-          <div class="difficulty-label">Liczba kart</div>
-          <div
-            class="counts-grid"
-            id="start-count-grid"
-            role="radiogroup"
-            aria-label="Liczba kart na gracza"
-          >
+        <!-- Panel 1: Choose Bot or Online Multiplayer (2–4 players) -->
+        <div id="menu-mode" class="menu-panel">
+          <div class="nick-field-row">
+            <label for="start-nick-input" class="nick-label">Twój nick</label>
+            <input
+              id="start-nick-input"
+              class="nick-input"
+              type="text"
+              maxlength="16"
+              autocomplete="nickname"
+              placeholder="np. Szymon"
+            />
+          </div>
+
+          <div class="difficulty-label">Wybierz tryb gry</div>
+          <div class="mode-grid">
+            <button id="btn-mode-bot" class="mode-btn mode-btn-bot" type="button">
+              <span class="mode-icon" aria-hidden="true">♠</span>
+              <strong>Z botem</strong>
+              <span>Pojedynek 1 na 1 z komputerem</span>
+            </button>
+            <button id="btn-mode-online" class="mode-btn mode-btn-online" type="button">
+              <span class="mode-icon" aria-hidden="true">♥</span>
+              <strong>Multiplayer (2–4)</strong>
+              <span>Prywatny pokój ze znajomymi</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Panel 2: Singleplayer vs Bot Setup -->
+        <div id="menu-bot" class="menu-panel hidden">
+          <div class="lobby-eyebrow">GRA Z BOTEM</div>
+
+          <div class="difficulty-block">
+            <div class="difficulty-label">Liczba kart</div>
+            <div
+              class="counts-grid"
+              id="start-count-grid"
+              role="radiogroup"
+              aria-label="Liczba kart na gracza"
+            >
+              <button type="button" class="diff-btn selected" data-count="4">
+                <strong>4 karty</strong>
+                <span>Klasycznie</span>
+              </button>
+              <button type="button" class="diff-btn" data-count="5">
+                <strong>5 kart</strong>
+                <span>Średni układ</span>
+              </button>
+              <button type="button" class="diff-btn" data-count="6">
+                <strong>6 kart</strong>
+                <span>Duży układ</span>
+              </button>
+              <button type="button" class="diff-btn" data-count="8">
+                <strong>8 kart</strong>
+                <span>Maraton</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="difficulty-block">
+            <div class="difficulty-label">Poziom bota</div>
+            <div
+              class="difficulty-grid"
+              id="start-difficulty-grid"
+              role="radiogroup"
+              aria-label="Poziom trudności bota"
+            >
+              <button type="button" class="diff-btn" data-diff="easy">
+                <strong>Łatwy</strong>
+                <span>Spokojny</span>
+              </button>
+              <button type="button" class="diff-btn selected" data-diff="medium">
+                <strong>Średni</strong>
+                <span>Mocny</span>
+              </button>
+              <button type="button" class="diff-btn" data-diff="hard">
+                <strong>Trudny</strong>
+                <span>Arcymistrz</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="settings-two-col">
+            <div class="difficulty-block">
+              <div class="difficulty-label">Wariant zasad</div>
+              <div
+                class="format-grid"
+                id="start-chaos-grid"
+                role="radiogroup"
+                aria-label="Wariant zasad"
+              >
+                <button type="button" class="diff-btn selected" data-chaos="off">
+                  <strong>Klasyczny</strong>
+                  <span>DUTCH chroni</span>
+                </button>
+                <button type="button" class="diff-btn diff-btn-chaos" data-chaos="on">
+                  <strong>🔥 Chaos</strong>
+                  <span>Walet po DUTCH!</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="difficulty-block">
+              <div class="difficulty-label">Format meczu</div>
+              <div
+                class="format-grid"
+                id="start-format-grid"
+                role="radiogroup"
+                aria-label="Format meczu"
+              >
+                <button type="button" class="diff-btn selected" data-format="single">
+                  <strong>1 rozdanie</strong>
+                  <span>Szybka gra</span>
+                </button>
+                <button type="button" class="diff-btn" data-format="match50">
+                  <strong>Do 50 pkt</strong>
+                  <span>Seria rund</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="start-actions-stack">
+            <button id="btn-play" class="btn btn-primary btn-lg" type="button">
+              Rozdaj karty!
+            </button>
+            <button id="btn-bot-back" class="btn btn-ghost" type="button">
+              Wróć
+            </button>
+          </div>
+
+          <div class="modal-footer-meta">
+            <span id="best-score-label"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Online Entry Modal (Create Private Room or Join by 4-letter Code) -->
+    <div id="online-entry-overlay" class="modal-backdrop hidden">
+      <div class="modal-card lobby-card">
+        <div class="lobby-eyebrow">MULTIPLAYER ONLINE · 2–4 GRACZY</div>
+        <h2 class="lobby-heading">Prywatny pokój</h2>
+
+        <div class="nick-field-row">
+          <label for="lobby-nick-input" class="nick-label">Twój nick</label>
+          <input
+            id="lobby-nick-input"
+            class="nick-input"
+            type="text"
+            maxlength="16"
+            autocomplete="nickname"
+            placeholder="np. Szymon"
+          />
+        </div>
+
+        <p id="lobby-status" class="lobby-status" role="status" aria-live="polite">
+          Utwórz prywatny pokój jako host albo wpisz kod pokoju od znajomego.
+        </p>
+
+        <div id="firebase-setup-box" class="firebase-setup-box hidden">
+          <label for="firebase-config-input" class="nick-label">
+            Konfiguracja Firebase Realtime Database (wklej obiekt <code>firebaseConfig</code>)
+          </label>
+          <textarea
+            id="firebase-config-input"
+            class="firebase-config-textarea"
+            rows="4"
+            placeholder='const firebaseConfig = { apiKey: "...", authDomain: "...", databaseURL: "https://...-default-rtdb....firebasedatabase.app", projectId: "...", appId: "..." };'
+          ></textarea>
+          <button id="btn-save-firebase" class="btn btn-accent btn-sm" type="button">
+            Zapisz konfigurację Firebase
+          </button>
+        </div>
+
+        <div id="lobby-choices" class="lobby-choices">
+          <button id="btn-create-room" class="btn btn-primary btn-lg" type="button">
+            👑 Utwórz prywatny pokój
+          </button>
+
+          <div class="lobby-divider"><span>lub dołącz do pokoju</span></div>
+
+          <form id="lobby-join-form" class="lobby-join-row">
+            <input
+              id="lobby-code-input"
+              class="room-code-input"
+              type="text"
+              maxlength="8"
+              placeholder="KOD (NP. K7P4)"
+              aria-label="Kod prywatnego pokoju"
+            />
+            <button id="btn-join-room" class="btn btn-online" type="submit">
+              Dołącz
+            </button>
+          </form>
+        </div>
+
+        <div class="lobby-footer-row">
+          <button id="btn-online-back" class="btn btn-ghost" type="button">
+            Wróć do menu
+          </button>
+          <button id="btn-toggle-firebase-cfg" class="link-subtle-btn" type="button">
+            ⚙️ Baza Firebase
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Private Room Waiting Lobby (Host configures & starts when 2–4 players are present) -->
+    <div id="room-waiting-overlay" class="modal-backdrop hidden">
+      <div class="modal-card waiting-card">
+        <div class="lobby-eyebrow">POCZEKALNIA POKOJU · 2–4 GRACZY</div>
+
+        <div class="waiting-code-banner">
+          <div class="waiting-code-meta">Kod prywatnego pokoju</div>
+          <div class="waiting-code-row">
+            <button
+              id="waiting-room-code-btn"
+              class="waiting-code-plaque"
+              type="button"
+              title="Kliknij, aby skopiować kod"
+            >
+              <span id="waiting-room-code">----</span>
+            </button>
+            <button id="btn-copy-room-link" class="btn btn-ghost btn-sm" type="button">
+              Kopiuj link
+            </button>
+          </div>
+        </div>
+
+        <div class="waiting-roster-block">
+          <div class="waiting-section-head">
+            <span class="difficulty-label">Gracze przy stole</span>
+            <span id="waiting-count-badge" class="pill-tag">1 / 4</span>
+          </div>
+          <div id="waiting-players-list" class="waiting-players-grid"></div>
+        </div>
+
+        <div id="waiting-settings-box" class="waiting-settings-box">
+          <div class="waiting-section-head">
+            <span class="difficulty-label">Ustawienia stołu</span>
+            <span id="waiting-host-hint" class="waiting-host-hint">Ty wybierasz zasady</span>
+          </div>
+
+          <div class="counts-grid" id="room-count-grid" role="radiogroup" aria-label="Liczba kart">
             <button type="button" class="diff-btn selected" data-count="4">
               <strong>4 karty</strong>
-              <span>Klasycznie</span>
             </button>
             <button type="button" class="diff-btn" data-count="5">
               <strong>5 kart</strong>
-              <span>Średni układ</span>
             </button>
             <button type="button" class="diff-btn" data-count="6">
               <strong>6 kart</strong>
-              <span>Duży układ</span>
             </button>
             <button type="button" class="diff-btn" data-count="8">
               <strong>8 kart</strong>
-              <span>Maraton</span>
             </button>
           </div>
-        </div>
 
-        <div class="difficulty-block">
-          <div class="difficulty-label">Poziom bota</div>
-          <div
-            class="difficulty-grid"
-            id="start-difficulty-grid"
-            role="radiogroup"
-            aria-label="Poziom trudności bota"
-          >
-            <button type="button" class="diff-btn" data-diff="easy">
-              <strong>Łatwy</strong>
-              <span>Spokojny</span>
-            </button>
-            <button type="button" class="diff-btn selected" data-diff="medium">
-              <strong>Średni</strong>
-              <span>Mocny</span>
-            </button>
-            <button type="button" class="diff-btn" data-diff="hard">
-              <strong>Trudny</strong>
-              <span>Arcymistrz</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="settings-two-col">
-          <div class="difficulty-block">
-            <div class="difficulty-label">Wariant zasad</div>
-            <div
-              class="format-grid"
-              id="start-chaos-grid"
-              role="radiogroup"
-              aria-label="Wariant zasad"
-            >
+          <div class="settings-two-col">
+            <div class="format-grid" id="room-chaos-grid" role="radiogroup" aria-label="Wariant zasad">
               <button type="button" class="diff-btn selected" data-chaos="off">
                 <strong>Klasyczny</strong>
                 <span>DUTCH chroni</span>
@@ -335,16 +542,8 @@
                 <span>Walet po DUTCH!</span>
               </button>
             </div>
-          </div>
 
-          <div class="difficulty-block">
-            <div class="difficulty-label">Format meczu</div>
-            <div
-              class="format-grid"
-              id="start-format-grid"
-              role="radiogroup"
-              aria-label="Format meczu"
-            >
+            <div class="format-grid" id="room-format-grid" role="radiogroup" aria-label="Format meczu">
               <button type="button" class="diff-btn selected" data-format="single">
                 <strong>1 rozdanie</strong>
                 <span>Szybka gra</span>
@@ -357,14 +556,20 @@
           </div>
         </div>
 
-        <div class="start-actions-stack">
-          <button id="btn-play" class="btn btn-primary btn-lg" type="button">
-            Rozdaj karty!
-          </button>
-        </div>
+        <p class="waiting-random-note">
+          🎲 Pierwszą turę zawsze rozpoczyna <strong>wylosowana osoba</strong>.
+        </p>
 
-        <div class="modal-footer-meta">
-          <span id="best-score-label"></span>
+        <div class="start-actions-stack">
+          <button id="btn-host-start" class="btn btn-primary btn-lg" type="button">
+            Rozpocznij grę!
+          </button>
+          <div id="waiting-guest-note" class="waiting-guest-pill hidden">
+            Czekanie, aż host rozpocznie rozgrywkę…
+          </div>
+          <button id="btn-leave-waiting" class="btn btn-ghost" type="button">
+            Opuść pokój
+          </button>
         </div>
       </div>
     </div>
@@ -381,7 +586,7 @@
         <div class="rules-content">
           <p>
             Celem gry jest zakończenie rozdania z <strong>jak najmniejszą sumą punktów</strong> na
-            swoich zakrytych kartach.
+            swoich zakrytych kartach (w pojedynku z botem lub przy stole na <strong>2–4 graczy</strong>).
           </p>
           <h3>Wartości kart i moce specjalne</h3>
           <ul>
@@ -389,27 +594,28 @@
             <li><strong>As (A) — 1 pkt</strong> · Karty <strong>2–10</strong> zgodnie z numerem.</li>
             <li>
               <strong>Walet (J) — 11 pkt</strong> · <em>Moc przy każdym wyrzuceniu na środek:</em>
-              zamiana w ciemno jednej swojej karty z kartą przeciwnika.
+              zamiana w ciemno dwóch zakrytych kart między różnymi graczami.
             </li>
             <li>
               <strong>Dama (Q) — 12 pkt</strong> · <em>Moc przy każdym wyrzuceniu na środek:</em>
-              podgląd jednej wybranej zakrytej karty.
+              podgląd jednej wybranej zakrytej karty na stole.
             </li>
             <li><strong>Król Czarny (K♠, K♣) — 13 pkt</strong></li>
           </ul>
           <h3>Przebieg rozgrywki</h3>
           <ul>
             <li>
-              <strong>Start rundy:</strong> wybierasz <strong>dowolne 2 swoje karty</strong>, które
-              chcesz odkryć i zapamiętać.
+              <strong>Start rundy:</strong> każdy gracz wybiera <strong>dowolne 2 swoje karty</strong>,
+              które odkrywa i zapamiętuje. Zaczyna wylosowana osoba, a tury biegną zgodnie z ruchem wskazówek zegara.
             </li>
             <li>
-              <strong>Zrzucanie kart:</strong> przed swoim ruchem <strong>lub od razu po swoim ruchu</strong>
-              przeciągnij pasującą zakrytą kartę na środek, aby się jej pozbyć (pomyłka daje +1 kartę karną).
+              <strong>Zrzucanie kart:</strong> możesz przeciągnąć pasującą zakrytą kartę na środek stołu,
+              aby się jej pozbyć (pomyłka daje +1 kartę karną).
             </li>
             <li>
-              <strong>„DUTCH!” i Chaos 🔥:</strong> zawołanie <strong>DUTCH!</strong> daje rywalowi
-              ostatnią turę. W trybie <em>Klasycznym</em> Twoje karty są chronione przed Waletem; w trybie
+              <strong>„DUTCH!” i Chaos 🔥:</strong> zawołanie <strong>DUTCH!</strong> daje wszystkim
+              pozostałym graczom po jednej ostatniej turze oraz krótką chwilę na zrzut par. W trybie
+              <em>Klasycznym</em> Twoje karty są chronione przed Waletem; w trybie
               <strong>🔥 Chaos</strong> Walet działa nawet po zawołaniu DUTCH!
             </li>
           </ul>
@@ -450,6 +656,9 @@
           <button id="btn-next-round" class="btn btn-primary btn-lg" type="button">
             Zagraj jeszcze raz!
           </button>
+          <button id="btn-return-room-lobby" class="btn btn-ghost hidden" type="button">
+            Wróć do poczekalni pokoju
+          </button>
           <div class="end-secondary-row">
             <button id="btn-peek-board" class="btn btn-ghost" type="button">
               Pokaż stół
@@ -462,6 +671,51 @@
       </div>
     </div>
 
-    <script type="module" src="./src/main.js?v=6"></script>
+    <!-- Floating Room Chat (Online 2–4 Players) -->
+    <button
+      id="chat-toggle"
+      class="chat-toggle hidden"
+      type="button"
+      aria-label="Czat pokoju"
+      aria-expanded="false"
+      title="Czat pokoju (Enter)"
+    >
+      <svg
+        viewBox="0 0 24 24"
+        width="22"
+        height="22"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2.1"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+      </svg>
+      <span id="chat-unread" class="chat-unread hidden">0</span>
+    </button>
+
+    <aside id="chat-panel" class="chat-panel hidden" aria-label="Czat pokoju">
+      <div class="chat-header">
+        <span class="chat-title">Czat przy stole</span>
+        <button id="chat-close" class="icon-btn" type="button" aria-label="Zamknij czat">✕</button>
+      </div>
+      <p id="chat-empty" class="chat-empty">Napisz wiadomość do graczy w pokoju…</p>
+      <ul id="chat-messages" class="chat-messages"></ul>
+      <form id="chat-form" class="chat-form">
+        <input
+          id="chat-input"
+          class="chat-input"
+          type="text"
+          maxlength="140"
+          autocomplete="off"
+          placeholder="Napisz wiadomość…"
+        />
+        <button class="btn btn-gold btn-sm" type="submit">Wyślij</button>
+      </form>
+    </aside>
+
+    <script type="module" src="./src/main.js?v=8"></script>
   </body>
 </html>

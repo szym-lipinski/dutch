@@ -1,5 +1,6 @@
-import { BOT_CONFIGS } from './bot.js?v=6';
-import { MATCH_TARGET_POINTS } from './game.js?v=6';
+import { BOT_CONFIGS } from './bot.js?v=8';
+import { MATCH_TARGET_POINTS } from './game.js?v=8';
+import { cardFromId, MAX_PLAYERS, MIN_PLAYERS, toArr } from './online.js?v=8';
 
 /**
  * Traditional playing-card pip coordinates [x%, y%, inverted?] for ranks 2–10.
@@ -79,11 +80,17 @@ const PIP_LAYOUTS = {
   ],
 };
 
+const OPPONENT_DECK_COLORS = ['blue', 'purple', 'slate'];
+
 function buildCardBackSVG(color) {
-  const stroke =
-    color === 'green' ? '#ecd08b' : color === 'red' ? '#f6d99a' : '#c6dcff';
-  const fillMedallion =
-    color === 'green' ? '#123825' : color === 'red' ? '#6d1019' : '#132a4f';
+  const palette = {
+    green: { stroke: '#ecd08b', fill: '#123825' },
+    red: { stroke: '#f6d99a', fill: '#6d1019' },
+    blue: { stroke: '#c6dcff', fill: '#132a4f' },
+    purple: { stroke: '#e6cbff', fill: '#3d1556' },
+    slate: { stroke: '#bceef5', fill: '#103940' },
+  };
+  const { stroke, fill: fillMedallion } = palette[color] || palette.blue;
 
   return `
     <svg class="card-back-art" viewBox="0 0 100 140" preserveAspectRatio="none" aria-hidden="true">
@@ -175,12 +182,28 @@ function buildCenterArtworkHTML(card) {
   return `<span class="pip" style="left:50%;top:50%">${symbol}</span>`;
 }
 
+export function getClockwiseOpponents(seatOrder, me) {
+  const seats = toArr(seatOrder).map(Number);
+  if (seats.length === 0) return [];
+  const myIdx = seats.indexOf(Number(me));
+  if (myIdx === -1) return seats.filter((s) => s !== Number(me));
+  const out = [];
+  for (let offset = 1; offset < seats.length; offset++) {
+    out.push(seats[(myIdx + offset) % seats.length]);
+  }
+  return out;
+}
+
 export class DutchUI {
   constructor(handlers) {
     this.handlers = handlers;
     this.el = {
       board: document.getElementById('board'),
+      opponentsZone: document.getElementById('opponents-zone'),
+      opponentsGrid: document.getElementById('opponents-grid'),
       playerZone: document.getElementById('player-zone'),
+      playerZoneName: document.getElementById('player-zone-name'),
+      playerHostBadge: document.getElementById('player-host-badge'),
       tableSurface: document.getElementById('table-surface'),
       fxLayer: document.getElementById('fx-layer'),
       queenPeekOverlay: document.getElementById('queen-peek-overlay'),
@@ -191,17 +214,13 @@ export class DutchUI {
       dutchBannerSub: document.getElementById('dutch-banner-sub'),
       confetti: document.getElementById('confetti-layer'),
 
+      roomCodePill: document.getElementById('room-code-pill'),
+      roomCodeTopVal: document.getElementById('room-code-top-val'),
       chaosTopbarBadge: document.getElementById('chaos-topbar-badge'),
-      pillPlayer: document.getElementById('pill-player'),
-      pillBot: document.getElementById('pill-bot'),
-      playerScore: document.getElementById('player-score'),
-      botScore: document.getElementById('bot-score'),
+      scoreboard: document.getElementById('scoreboard'),
       turnIndicator: document.getElementById('turn-indicator'),
 
-      botDiffBadge: document.getElementById('bot-difficulty-badge'),
-      botDutchTag: document.getElementById('bot-dutch-tag'),
       playerDutchTag: document.getElementById('player-dutch-tag'),
-      botSlots: document.getElementById('bot-slots'),
       playerSlots: document.getElementById('player-slots'),
 
       toast: document.getElementById('toast-banner'),
@@ -227,9 +246,30 @@ export class DutchUI {
       btnSound: document.getElementById('btn-sound'),
       btnRules: document.getElementById('btn-rules'),
       btnRestart: document.getElementById('btn-restart'),
+      btnLeaveOnline: document.getElementById('btn-leave-online'),
 
       startOverlay: document.getElementById('start-overlay'),
+      menuMode: document.getElementById('menu-mode'),
+      menuBot: document.getElementById('menu-bot'),
+      startNickInput: document.getElementById('start-nick-input'),
       bestScoreLabel: document.getElementById('best-score-label'),
+
+      onlineEntryOverlay: document.getElementById('online-entry-overlay'),
+      lobbyNickInput: document.getElementById('lobby-nick-input'),
+      lobbyStatus: document.getElementById('lobby-status'),
+      firebaseSetupBox: document.getElementById('firebase-setup-box'),
+      firebaseConfigInput: document.getElementById('firebase-config-input'),
+      lobbyCodeInput: document.getElementById('lobby-code-input'),
+
+      roomWaitingOverlay: document.getElementById('room-waiting-overlay'),
+      waitingRoomCode: document.getElementById('waiting-room-code'),
+      waitingCountBadge: document.getElementById('waiting-count-badge'),
+      waitingPlayersList: document.getElementById('waiting-players-list'),
+      waitingSettingsBox: document.getElementById('waiting-settings-box'),
+      waitingHostHint: document.getElementById('waiting-host-hint'),
+      btnHostStart: document.getElementById('btn-host-start'),
+      waitingGuestNote: document.getElementById('waiting-guest-note'),
+
       rulesOverlay: document.getElementById('rules-overlay'),
       endOverlay: document.getElementById('end-overlay'),
       endEmoji: document.getElementById('end-emoji'),
@@ -244,6 +284,8 @@ export class DutchUI {
       statMatchLabel: document.getElementById('stat-match-label'),
       statMatch: document.getElementById('stat-match'),
       btnNextRound: document.getElementById('btn-next-round'),
+      btnReturnRoomLobby: document.getElementById('btn-return-room-lobby'),
+      btnBackMenu: document.getElementById('btn-back-menu'),
     };
 
     if (this.el.deckTopBack) {
@@ -262,7 +304,10 @@ export class DutchUI {
     this.el.drawPileBtn.addEventListener('click', () => this.handlers.onDrawDeckClick());
     this.el.btnQueenClose.addEventListener('click', () => this.handlers.onConfirmQueenPeek());
     this.el.queenPeekOverlay.addEventListener('click', (e) => {
-      if (e.target === this.el.queenPeekOverlay || e.target.classList.contains('queen-peek-backdrop')) {
+      if (
+        e.target === this.el.queenPeekOverlay ||
+        e.target.classList.contains('queen-peek-backdrop')
+      ) {
         this.handlers.onConfirmQueenPeek();
       }
     });
@@ -270,6 +315,14 @@ export class DutchUI {
     window.addEventListener('pointermove', (e) => this.handlePointerMove(e), { passive: false });
     window.addEventListener('pointerup', (e) => this.handlePointerUp(e));
     window.addEventListener('pointercancel', (e) => this.handlePointerCancel(e));
+  }
+
+  getOnlineDeckColor(seat, me, seatOrder) {
+    if (Number(seat) === Number(me)) return 'red';
+    const opps = getClockwiseOpponents(seatOrder, me);
+    const idx = opps.indexOf(Number(seat));
+    if (idx === -1) return 'blue';
+    return OPPONENT_DECK_COLORS[idx % OPPONENT_DECK_COLORS.length];
   }
 
   isDraggingBurnCard() {
@@ -292,7 +345,7 @@ export class DutchUI {
     this.el.btnSound.setAttribute('aria-pressed', enabled ? 'true' : 'false');
   }
 
-  showToast(message, durationMs = 2000) {
+  showToast(message, durationMs = 2100) {
     this.el.toast.textContent = message;
     this.el.toast.classList.add('visible');
     if (this.toastTimer) clearTimeout(this.toastTimer);
@@ -301,8 +354,8 @@ export class DutchUI {
     }, durationMs);
   }
 
-  flashSlot(side, index, className = 'flash-gold', durationMs = 680) {
-    const key = `${side}:${index}`;
+  flashSlot(sideOrSeat, index, className = 'flash-gold', durationMs = 680) {
+    const key = `${sideOrSeat}:${index}`;
     this.slotFlashes.set(key, className);
     setTimeout(() => {
       if (this.slotFlashes.get(key) === className) {
@@ -328,12 +381,13 @@ export class DutchUI {
     this.arrivingTimers.set(key, tid);
   }
 
-  showTemporaryWrongReveal(side, index, card, durationMs = 1300, onDone = null) {
-    this.tempWrongReveal = { side, index, card };
+  showTemporaryWrongReveal(sideOrSeat, index, card, durationMs = 1300, onDone = null) {
+    const sKey = String(sideOrSeat);
+    this.tempWrongReveal = { side: sKey, index, card };
     setTimeout(() => {
       if (
         this.tempWrongReveal &&
-        this.tempWrongReveal.side === side &&
+        this.tempWrongReveal.side === sKey &&
         this.tempWrongReveal.index === index
       ) {
         this.tempWrongReveal = null;
@@ -343,7 +397,7 @@ export class DutchUI {
   }
 
   /* =====================================================
-     Drag & Drop (including post-move drag-to-burn!)
+     Drag & Drop (including post-move & final_burn drag-to-burn!)
      ===================================================== */
   startCardDrag(e, dragMeta, sourceEl) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -555,9 +609,16 @@ export class DutchUI {
   /* =====================================================
      3D Flight Engine + Dedicated Queen & Jack Animations!
      ===================================================== */
-  getSlotElement(side, index) {
-    const container = side === 'player' ? this.el.playerSlots : this.el.botSlots;
-    return container.querySelector(`[data-slot-box="${side}:${index}"]`);
+  getSlotElement(sideOrSeat, index) {
+    return this.el.board?.querySelector(`[data-slot-box="${sideOrSeat}:${index}"]`) || null;
+  }
+
+  getAllSlotRects() {
+    const map = new Map();
+    this.el.board?.querySelectorAll('[data-slot-box]').forEach((el) => {
+      map.set(el.dataset.slotBox, el.getBoundingClientRect());
+    });
+    return map;
   }
 
   getRect(elOrRect) {
@@ -660,32 +721,35 @@ export class DutchUI {
 
   /**
    * DEDICATED JACK SWAP ANIMATION (`J`):
-   * Phase 1: Both cards levitate & lock-on with a golden Swap Medallion (`⇄`) and curved glowing link lines.
-   * Phase 2: Wide opposing curved 3D orbit paths so the two cards dramatically circle around each other!
+   * Works between any two players (1v1 or across 2–4 player seats!) using their exact deck colors.
    */
-  animateJackSwap(pRect, bRect, { isBot = false, onComplete = null } = {}) {
+  animateJackSwap(
+    rectA,
+    rectB,
+    { colorA = 'red', colorB = 'blue', isBot = false, onComplete = null } = {}
+  ) {
     const totalMs = 1280;
-    if (this.prefersReducedMotion() || !pRect || !bRect || !this.el.fxLayer) {
+    if (this.prefersReducedMotion() || !rectA || !rectB || !this.el.fxLayer) {
       if (onComplete) setTimeout(onComplete, 50);
       return totalMs;
     }
 
-    const pCenter = { x: pRect.left + pRect.width / 2, y: pRect.top + pRect.height / 2 };
-    const bCenter = { x: bRect.left + bRect.width / 2, y: bRect.top + bRect.height / 2 };
-    const midX = (pCenter.x + bCenter.x) / 2;
-    const midY = (pCenter.y + bCenter.y) / 2;
-    const orbitSpread = Math.max(95, Math.min(165, Math.abs(pCenter.y - bCenter.y) * 0.34));
+    const aCenter = { x: rectA.left + rectA.width / 2, y: rectA.top + rectA.height / 2 };
+    const bCenter = { x: rectB.left + rectB.width / 2, y: rectB.top + rectB.height / 2 };
+    const midX = (aCenter.x + bCenter.x) / 2;
+    const midY = (aCenter.y + bCenter.y) / 2;
+    const dist = Math.hypot(aCenter.x - bCenter.x, aCenter.y - bCenter.y);
+    const orbitSpread = Math.max(85, Math.min(165, dist * 0.32));
 
-    // 1) Glowing curved SVG orbit trails + golden ⇄ medallion in center
     const svgNS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(svgNS, 'svg');
     svg.setAttribute('class', 'fx-jack-svg-link');
     const c1x = midX - orbitSpread;
     const c2x = midX + orbitSpread;
     svg.innerHTML = `
-      <path d="M ${pCenter.x} ${pCenter.y} Q ${c1x} ${midY} ${bCenter.x} ${bCenter.y}"
+      <path d="M ${aCenter.x} ${aCenter.y} Q ${c1x} ${midY} ${bCenter.x} ${bCenter.y}"
             fill="none" stroke="#f0d590" stroke-opacity="0.58" stroke-width="2.5" stroke-dasharray="7 6"/>
-      <path d="M ${bCenter.x} ${bCenter.y} Q ${c2x} ${midY} ${pCenter.x} ${pCenter.y}"
+      <path d="M ${bCenter.x} ${bCenter.y} Q ${c2x} ${midY} ${aCenter.x} ${aCenter.y}"
             fill="none" stroke="#9ec0f5" stroke-opacity="0.58" stroke-width="2.5" stroke-dasharray="7 6"/>
     `;
     this.el.fxLayer.appendChild(svg);
@@ -715,7 +779,6 @@ export class DutchUI {
       { duration: totalMs - 60, easing: 'ease-out', fill: 'forwards' }
     );
 
-    // 2) Build both levitating & orbiting cards
     const makeOrbitCard = (fromR, toR, color, curveOffsetX, bankDeg) => {
       const cardEl = this.createFaceDownCard(color, { interactive: false });
       cardEl.classList.add('flight-3d-wrap');
@@ -733,7 +796,6 @@ export class DutchUI {
       const ctrlX = (fromR.left + toR.left) / 2 + curveOffsetX;
       const ctrlY = (fromR.top + toR.top) / 2;
 
-      // Sample quadratic Bézier curve smoothly
       const frames = [
         {
           transform: `translate3d(${fromR.left}px, ${fromR.top}px, 0) scale(1, 1) rotate(0deg)`,
@@ -774,8 +836,8 @@ export class DutchUI {
       setTimeout(() => cardEl.remove(), totalMs + 100);
     };
 
-    makeOrbitCard(pRect, bRect, 'red', -orbitSpread, -14);
-    makeOrbitCard(bRect, pRect, 'blue', orbitSpread, 14);
+    makeOrbitCard(rectA, rectB, colorA, -orbitSpread, -14);
+    makeOrbitCard(rectB, rectA, colorB, orbitSpread, 14);
 
     setTimeout(() => {
       svg.remove();
@@ -786,18 +848,12 @@ export class DutchUI {
     return totalMs;
   }
 
-  /**
-   * DEDICATED QUEEN PEEK ANIMATIONS (`Q`):
-   * A) Player Queen Peek: Card physically lifts from its slot, glides to the center magnified
-   *    overlay while flipping 180° in 3D face-up; on dismiss, flips 3D face-down back to its slot!
-   */
-  animatePlayerQueenOpen(side, index, card) {
-    const slotEl = this.getSlotElement(side, index);
+  animatePlayerQueenOpen(sideOrSeat, index, card, backColor = null) {
+    const slotEl = this.getSlotElement(sideOrSeat, index);
     const fromRect = this.getRect(slotEl);
     this.lastQueenOriginRect = fromRect;
-    this.lastQueenOriginSide = side;
+    this.lastQueenOriginSide = sideOrSeat;
 
-    // Show overlay immediately so we can measure queenPeekMount!
     this.el.queenPeekMount.innerHTML = '';
     const bigCard = this.createPlayingCard(card, { showPoints: false, disabled: false });
     bigCard.addEventListener('click', () => this.handlers.onConfirmQueenPeek());
@@ -809,19 +865,19 @@ export class DutchUI {
     const toRect = this.getRect(this.el.queenPeekMount);
     bigCard.classList.add('is-arriving-card');
 
-    // Eye beacon pulse at origin slot
     this.spawnEyeBeacon(
       fromRect.left + fromRect.width / 2,
       fromRect.top + fromRect.height / 2,
       false
     );
 
+    const resolvedColor = backColor || (sideOrSeat === 'player' ? 'red' : 'blue');
     const dur = 540;
     this.animate3DFlight({
       from: fromRect,
       to: toRect,
       card,
-      backColor: side === 'player' ? 'red' : 'blue',
+      backColor: resolvedColor,
       startFace: 'back',
       endFace: 'front',
       durationMs: dur,
@@ -834,7 +890,7 @@ export class DutchUI {
     }, dur - 25);
   }
 
-  animatePlayerQueenClose(viewed, onLanded = null) {
+  animatePlayerQueenClose(viewed, onLanded = null, backColor = null) {
     const fromRect = this.getRect(this.el.queenPeekMount);
     this.el.queenPeekOverlay.classList.add('hidden');
     this.el.queenPeekMount.innerHTML = '';
@@ -851,13 +907,14 @@ export class DutchUI {
       return 0;
     }
 
+    const resolvedColor = backColor || (viewed.side === 'player' ? 'red' : 'blue');
     const dur = 480;
     this.markArriving(`${viewed.side}:${viewed.index}`, dur - 25, onLanded);
     this.animate3DFlight({
       from: fromRect,
       to: toRect,
       card: viewed.card,
-      backColor: viewed.side === 'player' ? 'red' : 'blue',
+      backColor: resolvedColor,
       startFace: 'front',
       endFace: 'back',
       durationMs: dur,
@@ -867,23 +924,18 @@ export class DutchUI {
     return dur;
   }
 
-  /**
-   * B) Bot Queen Peek: Card physically lifts out of its slot toward the Bot, tilts up in 3D
-   *    with an under-card peek glow (keeping its back toward the player!), pauses while the
-   *    Bot inspects it, and settles smoothly back into its slot!
-   */
-  animateBotQueenPeek(targetSide, targetIndex, onComplete = null) {
+  animateBotQueenPeek(targetSideOrSeat, targetIndex, onComplete = null, backColor = null, isMineSlot = false) {
     const totalMs = 1380;
-    const slotEl = this.getSlotElement(targetSide, targetIndex);
+    const slotEl = this.getSlotElement(targetSideOrSeat, targetIndex);
     const r = this.getRect(slotEl);
     if (this.prefersReducedMotion() || !r || !this.el.fxLayer) {
       if (onComplete) setTimeout(onComplete, 120);
       return totalMs;
     }
 
-    const key = `${targetSide}:${targetIndex}`;
+    const key = `${targetSideOrSeat}:${targetIndex}`;
     this.markArriving(key, totalMs - 30, () => {
-      this.flashSlot(targetSide, targetIndex, 'flash-blue', 700);
+      this.flashSlot(targetSideOrSeat, targetIndex, 'flash-blue', 700);
       if (onComplete) onComplete();
     });
 
@@ -891,7 +943,6 @@ export class DutchUI {
     const cy = r.top + r.height / 2;
     this.spawnEyeBeacon(cx, r.top - 10, true, totalMs - 150);
 
-    // Subtle golden peek reflection cast toward the bot while the card tilts up
     const glow = document.createElement('div');
     glow.className = 'fx-peek-underlight';
     const gw = r.width * 1.7;
@@ -900,7 +951,7 @@ export class DutchUI {
     glow.style.height = `${gh}px`;
     this.el.fxLayer.appendChild(glow);
 
-    const liftY = targetSide === 'player' ? -62 : -28;
+    const liftY = targetSideOrSeat === 'player' || isMineSlot ? -62 : -28;
     glow.animate(
       [
         { transform: `translate3d(${cx - gw / 2}px, ${cy - gh / 2}px, 0) scale(0.5)`, opacity: 0 },
@@ -919,7 +970,7 @@ export class DutchUI {
       { duration: totalMs, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' }
     );
 
-    const cardColor = targetSide === 'player' ? 'red' : 'blue';
+    const cardColor = backColor || (targetSideOrSeat === 'player' ? 'red' : 'blue');
     const peekCard = this.createFaceDownCard(cardColor, { interactive: false });
     peekCard.classList.add('flight-3d-wrap', 'is-bot-flight');
     peekCard.style.width = `${r.width}px`;
@@ -991,6 +1042,7 @@ export class DutchUI {
 
   animateInitialDeal(game) {
     if (this.prefersReducedMotion()) return;
+    this.render(game);
     const deckRect = this.getRect(this.el.drawPileBtn);
     if (!deckRect || deckRect.width === 0) return;
 
@@ -1065,12 +1117,85 @@ export class DutchUI {
     }
   }
 
-  triggerDutchSlam(caller = 'player', chaosMode = false) {
+  animateInitialDealOnline(state, roomMeta, reRender) {
+    if (this.prefersReducedMotion()) return;
+    reRender();
+    const deckRect = this.getRect(this.el.drawPileBtn);
+    if (!deckRect || deckRect.width === 0) return;
+
+    const seats = toArr(state.seatOrder).map(Number);
+    const count = Number(state.cardCount) || 4;
+    const stepDelay = Math.max(28, Math.round(92 / Math.max(2, seats.length)));
+    const flightDur = 420;
+
+    let stepIdx = 0;
+    for (let i = 0; i < count; i++) {
+      for (const s of seats) {
+        const key = `${s}:${i}`;
+        const delay = stepIdx * stepDelay;
+        stepIdx += 1;
+        this.markArriving(key, delay + flightDur - 30, reRender);
+      }
+    }
+
+    const discIds = toArr(state.discard);
+    const topD = discIds.length > 0 ? cardFromId(discIds[discIds.length - 1]) : null;
+    const discDelay = stepIdx * stepDelay + 40;
+    this.markArriving('discard', discDelay + flightDur - 25, reRender);
+
+    reRender();
+
+    let flightIdx = 0;
+    for (let i = 0; i < count; i++) {
+      for (const s of seats) {
+        const el = this.getSlotElement(s, i);
+        const delay = flightIdx * stepDelay;
+        flightIdx += 1;
+        if (el) {
+          const deckColor = this.getOnlineDeckColor(s, roomMeta.me, seats);
+          this.animate3DFlight({
+            from: deckRect,
+            to: el,
+            backColor: deckColor,
+            startFace: 'back',
+            endFace: 'back',
+            durationMs: flightDur,
+            delayMs: delay,
+            arcY: s === roomMeta.me ? -22 : 18,
+            peakScale: 1.08,
+            isBot: s !== roomMeta.me,
+          });
+        }
+      }
+    }
+
+    if (topD) {
+      this.animate3DFlight({
+        from: deckRect,
+        to: this.el.discardPileMount,
+        card: topD,
+        backColor: 'green',
+        startFace: 'back',
+        endFace: 'front',
+        durationMs: flightDur,
+        delayMs: discDelay,
+        arcY: -30,
+        peakScale: 1.15,
+      });
+    }
+  }
+
+  triggerDutchSlam(caller = 'player', chaosMode = false, customSubtitle = null) {
     if (this.el.dutchBanner) {
       if (this.bannerTimer) clearTimeout(this.bannerTimer);
       this.el.dutchBanner.classList.remove('hidden', 'is-active', 'is-bot');
-      if (caller === 'bot') {
+      const isOpponent = caller !== 'player';
+      if (isOpponent) {
         this.el.dutchBanner.classList.add('is-bot');
+      }
+      if (customSubtitle) {
+        this.el.dutchBannerSub.textContent = customSubtitle;
+      } else if (isOpponent) {
         this.el.dutchBannerSub.textContent = chaosMode
           ? '🔥 CHAOS · TWOJA OSTATNIA TURA'
           : 'TWOJA OSTATNIA TURA';
@@ -1138,7 +1263,7 @@ export class DutchUI {
   }
 
   /* =====================================================
-     Card DOM Builders (Clean, Authentic Cards!)
+     Card DOM Builders
      ===================================================== */
   createPlayingCard(card, opts = {}) {
     const btn = document.createElement('button');
@@ -1194,9 +1319,12 @@ export class DutchUI {
   }
 
   /* =====================================================
-     Full Clean Board Render
+     Singleplayer Board Render (1v1 vs Bot)
      ===================================================== */
   render(game) {
+    document.body.dataset.oppCount = '1';
+    this.el.opponentsGrid.dataset.oppCount = '1';
+
     const maxSlotsNow = Math.max(
       game.cardCount,
       game.slots.player.length,
@@ -1204,8 +1332,13 @@ export class DutchUI {
     );
     document.body.dataset.cardCount = maxSlotsNow >= 7 ? '8' : maxSlotsNow >= 5 ? '6' : '4';
 
+    this.el.roomCodePill.classList.add('hidden');
+    this.el.btnLeaveOnline.classList.add('hidden');
+    this.el.btnRestart.classList.remove('hidden');
+    this.el.playerHostBadge.classList.add('hidden');
+    this.el.playerZoneName.textContent = 'Ty';
+
     const diffCfg = BOT_CONFIGS[game.difficulty] || BOT_CONFIGS.medium;
-    this.el.botDiffBadge.textContent = diffCfg.label;
     this.el.chaosTopbarBadge.classList.toggle('hidden', !game.chaosMode);
 
     this.el.playerZone.classList.toggle(
@@ -1216,65 +1349,135 @@ export class DutchUI {
     );
 
     // Scoreboard
+    let pScoreText = '';
+    let bScoreText = '';
     if (game.phase === 'round_over') {
       const pPts = game.getRawPoints('player');
       const bPts = game.getRawPoints('bot');
-      this.el.playerScore.textContent =
+      pScoreText =
         game.matchFormat === 'match50'
           ? `${pPts} pkt (Σ ${game.matchScores.player})`
           : `${pPts} pkt`;
-      this.el.botScore.textContent =
+      bScoreText =
         game.matchFormat === 'match50'
           ? `${bPts} pkt (Σ ${game.matchScores.bot})`
           : `${bPts} pkt`;
     } else if (game.matchFormat === 'match50') {
-      this.el.playerScore.textContent = `${game.matchScores.player}/${MATCH_TARGET_POINTS}`;
-      this.el.botScore.textContent = `${game.matchScores.bot}/${MATCH_TARGET_POINTS}`;
+      pScoreText = `${game.matchScores.player}/${MATCH_TARGET_POINTS}`;
+      bScoreText = `${game.matchScores.bot}/${MATCH_TARGET_POINTS}`;
     } else {
-      this.el.playerScore.textContent = `${game.getActiveCardCount('player')}`;
-      this.el.botScore.textContent = `${game.getActiveCardCount('bot')}`;
+      pScoreText = `${game.getActiveCardCount('player')}`;
+      bScoreText = `${game.getActiveCardCount('bot')}`;
     }
 
-    this.el.pillPlayer.classList.toggle(
-      'is-active-turn',
-      game.phase === 'playing' && game.turn === 'player'
-    );
-    this.el.pillBot.classList.toggle(
-      'is-active-turn',
-      game.phase === 'playing' && game.turn === 'bot'
+    let turnText = 'Twoja tura';
+    let dutchAlert = false;
+    if (game.phase === 'peek') {
+      turnText = `Start (${game.initialPeekIndices.length}/2)`;
+    } else if (game.phase === 'round_over') {
+      turnText = 'Koniec rundy';
+    } else if (game.subphase === 'final_burn') {
+      turnText = 'Ostatni zrzut!';
+      dutchAlert = true;
+    } else if (game.dutchCaller !== null) {
+      turnText = game.turn === 'player' ? 'Twoja ostatnia tura!' : 'Ostatnia tura bota';
+      dutchAlert = true;
+    } else {
+      turnText = game.turn === 'player' ? 'Twoja tura' : 'Tura bota';
+    }
+
+    this.renderScoreboardPills(
+      [
+        {
+          label: 'Ty',
+          value: pScoreText,
+          colorClass: 'score-player',
+          active: game.phase === 'playing' && game.turn === 'player',
+        },
+        {
+          label: 'Bot',
+          value: bScoreText,
+          colorClass: 'score-bot',
+          active: game.phase === 'playing' && game.turn === 'bot',
+        },
+      ],
+      turnText,
+      dutchAlert
     );
 
     const lockText = game.chaosMode ? '🔥 DUTCH!' : 'DUTCH!';
     this.el.playerDutchTag.textContent = lockText;
-    this.el.botDutchTag.textContent = lockText;
     this.el.playerDutchTag.classList.toggle('is-chaos-open', game.chaosMode);
-    this.el.botDutchTag.classList.toggle('is-chaos-open', game.chaosMode);
     this.el.playerDutchTag.classList.toggle('hidden', game.dutchCaller !== 'player');
-    this.el.botDutchTag.classList.toggle('hidden', game.dutchCaller !== 'bot');
 
-    if (game.phase === 'peek') {
-      this.el.turnIndicator.textContent = `Start (${game.initialPeekIndices.length}/2)`;
-      this.el.turnIndicator.classList.remove('is-dutch-alert');
-    } else if (game.phase === 'round_over') {
-      this.el.turnIndicator.textContent = 'Koniec rundy';
-      this.el.turnIndicator.classList.remove('is-dutch-alert');
-    } else if (game.subphase === 'final_burn') {
-      this.el.turnIndicator.textContent = 'Ostatni zrzut!';
-      this.el.turnIndicator.classList.add('is-dutch-alert');
-    } else if (game.dutchCaller !== null) {
-      this.el.turnIndicator.textContent =
-        game.turn === 'player' ? 'Twoja ostatnia tura!' : 'Ostatnia tura bota';
-      this.el.turnIndicator.classList.add('is-dutch-alert');
-    } else {
-      this.el.turnIndicator.textContent = game.turn === 'player' ? 'Twoja tura' : 'Tura bota';
-      this.el.turnIndicator.classList.remove('is-dutch-alert');
+    // Render single Bot panel in #opponents-grid
+    this.el.opponentsGrid.innerHTML = '';
+    const botPanel = document.createElement('div');
+    botPanel.className = 'opponent-panel';
+    if (game.phase === 'playing' && game.turn === 'bot') {
+      botPanel.classList.add('is-active-turn');
     }
 
+    const header = document.createElement('div');
+    header.className = 'zone-header';
+    const title = document.createElement('div');
+    title.className = 'zone-title';
+    title.innerHTML = `
+      <span class="dot dot-bot"></span>
+      <span>Bot</span>
+      <span class="pill-tag">${diffCfg.label}</span>
+    `;
+    if (game.dutchCaller === 'bot') {
+      const tag = document.createElement('span');
+      tag.className = `dutch-lock-tag${game.chaosMode ? ' is-chaos-open' : ''}`;
+      tag.textContent = lockText;
+      title.appendChild(tag);
+    }
+    header.appendChild(title);
+
+    const botSlotsRow = document.createElement('div');
+    botSlotsRow.className = 'slots-row bot-slots-row';
+    botPanel.append(header, botSlotsRow);
+    this.el.opponentsGrid.appendChild(botPanel);
+
     this.renderStageCallout(game);
-    this.renderSideSlots(game, 'bot');
-    this.renderSideSlots(game, 'player');
+    this.renderSideSlots(game, 'bot', botSlotsRow);
+    this.renderSideSlots(game, 'player', this.el.playerSlots);
     this.renderCenterAndHeld(game);
     this.renderCornerControls(game);
+  }
+
+  renderScoreboardPills(pills, turnText, dutchAlert = false) {
+    this.el.scoreboard.innerHTML = '';
+    if (pills.length === 2) {
+      this.el.scoreboard.appendChild(this.createScorePillEl(pills[0]));
+      this.el.scoreboard.appendChild(this.createTurnPillEl(turnText, dutchAlert));
+      this.el.scoreboard.appendChild(this.createScorePillEl(pills[1]));
+      return;
+    }
+
+    pills.forEach((p) => this.el.scoreboard.appendChild(this.createScorePillEl(p)));
+    this.el.scoreboard.appendChild(this.createTurnPillEl(turnText, dutchAlert));
+  }
+
+  createScorePillEl({ label, value, colorClass, active }) {
+    const div = document.createElement('div');
+    div.className = `score-pill ${colorClass}${active ? ' is-active-turn' : ''}`;
+    const sp = document.createElement('span');
+    sp.className = 'score-label';
+    sp.textContent = label;
+    const st = document.createElement('strong');
+    st.textContent = value;
+    div.append(sp, st);
+    return div;
+  }
+
+  createTurnPillEl(text, dutchAlert) {
+    const div = document.createElement('div');
+    div.className = `turn-pill${dutchAlert ? ' is-dutch-alert' : ''}`;
+    div.id = 'turn-indicator';
+    div.textContent = text;
+    return div;
   }
 
   renderStageCallout(game) {
@@ -1349,8 +1552,7 @@ export class DutchUI {
     this.el.stageCallout.classList.add('hidden');
   }
 
-  renderSideSlots(game, side) {
-    const container = side === 'player' ? this.el.playerSlots : this.el.botSlots;
+  renderSideSlots(game, side, container) {
     container.innerHTML = '';
 
     const list = game.slots[side] || [];
@@ -1386,7 +1588,7 @@ export class DutchUI {
       const isChosenInitialPeek =
         isPlayer && game.phase === 'peek' && game.initialPeekIndices.includes(idx);
       const isWrongReveal =
-        this.tempWrongReveal?.side === side && this.tempWrongReveal?.index === idx;
+        this.tempWrongReveal?.side === String(side) && this.tempWrongReveal?.index === idx;
       const isRoundOver = game.phase === 'round_over';
 
       if (isChosenInitialPeek || isWrongReveal || isRoundOver) {
@@ -1481,74 +1683,18 @@ export class DutchUI {
     this.el.centerPiles.classList.toggle('is-receded', isHolding && game.turn === 'player');
     this.el.centerPiles.classList.toggle('is-dimmed-for-power', isPowerActive);
 
-    // 1) Stockpile
     const canDrawDeck =
       game.phase === 'playing' && game.turn === 'player' && game.subphase === 'choose';
     this.el.drawPileBtn.disabled = !canDrawDeck;
     this.el.drawPileBtn.classList.toggle('is-invited', canDrawDeck);
     this.el.drawCountBadge.textContent = String(game.drawPile.length);
 
-    // 2) Organic Multi-Card Discard Pile (shows up to 3 previous cards angled underneath!)
-    this.el.discardPileMount.innerHTML = '';
-    const recentDiscards = game.getRecentDiscards(4);
-    if (recentDiscards.length === 0) {
-      const ph = document.createElement('div');
-      ph.className = 'drawn-placeholder';
-      this.el.discardPileMount.appendChild(ph);
-    } else {
-      const underAngles = [-8, 5, -3.5];
-      const underOffsets = [
-        [-4, 3],
-        [3, -2],
-        [-2, 2],
-      ];
-      const historyCards = recentDiscards.slice(0, -1);
-      historyCards.forEach((hCard, idx) => {
-        const hEl = this.createPlayingCard(hCard, { showPoints: false, disabled: true });
-        hEl.classList.add('discard-history-card');
-        const ang = underAngles[idx % underAngles.length];
-        const [ox, oy] = underOffsets[idx % underOffsets.length];
-        hEl.style.transform = `translate(${ox}px, ${oy}px) rotate(${ang}deg)`;
-        hEl.style.zIndex = String(idx + 1);
-        this.el.discardPileMount.appendChild(hEl);
-      });
+    this.renderDiscardStack(
+      game.getRecentDiscards(4),
+      game.phase === 'playing' && game.turn === 'player' && game.subphase === 'choose',
+      game.phase === 'playing' && game.turn === 'player' && game.subphase === 'drawn_deck'
+    );
 
-      const topDiscard = recentDiscards[recentDiscards.length - 1];
-      const canPickupDiscard =
-        game.phase === 'playing' && game.turn === 'player' && game.subphase === 'choose';
-      const canClickDiscardToDropDeckCard =
-        game.phase === 'playing' && game.turn === 'player' && game.subphase === 'drawn_deck';
-
-      const topEl = this.createPlayingCard(topDiscard, {
-        showPoints: false,
-        disabled: !canPickupDiscard && !canClickDiscardToDropDeckCard,
-      });
-      topEl.classList.add('is-top-discard');
-      if (this.arrivingKeys.has('discard')) {
-        topEl.classList.add('is-arriving-card');
-      }
-
-      if (canPickupDiscard) {
-        topEl.classList.add('is-clickable');
-        topEl.addEventListener('pointerdown', (e) =>
-          this.startCardDrag(e, { sourceType: 'discard', card: topDiscard }, topEl)
-        );
-        topEl.addEventListener('click', () => {
-          if (Date.now() < this.suppressClickUntil) return;
-          this.handlers.onPickupDiscardClick();
-        });
-      } else if (canClickDiscardToDropDeckCard) {
-        topEl.classList.add('is-clickable');
-        topEl.addEventListener('click', () => {
-          if (Date.now() < this.suppressClickUntil) return;
-          this.handlers.onDiscardDrawnClick();
-        });
-      }
-
-      this.el.discardPileMount.appendChild(topEl);
-    }
-
-    // 3) Clean Floating "In-Hand" Card (oversized card + single minimal action button)
     this.el.heldCardMount.innerHTML = '';
     this.el.heldActions.innerHTML = '';
 
@@ -1586,7 +1732,7 @@ export class DutchUI {
 
     if (fromDeck) {
       const triggersPower =
-        (heldCard.power === 'peek' && !(game.dutchCaller !== null && game.finalTurnPending)) ||
+        heldCard.power === 'peek' ||
         (heldCard.power === 'swap' && game.isJackAllowedNow());
       const dropBtn = document.createElement('button');
       dropBtn.type = 'button';
@@ -1604,6 +1750,62 @@ export class DutchUI {
     }
   }
 
+  renderDiscardStack(recentDiscards, canPickupDiscard, canClickDiscardToDropDeckCard) {
+    this.el.discardPileMount.innerHTML = '';
+    if (recentDiscards.length === 0) {
+      const ph = document.createElement('div');
+      ph.className = 'drawn-placeholder';
+      this.el.discardPileMount.appendChild(ph);
+      return;
+    }
+
+    const underAngles = [-8, 5, -3.5];
+    const underOffsets = [
+      [-4, 3],
+      [3, -2],
+      [-2, 2],
+    ];
+    const historyCards = recentDiscards.slice(0, -1);
+    historyCards.forEach((hCard, idx) => {
+      const hEl = this.createPlayingCard(hCard, { showPoints: false, disabled: true });
+      hEl.classList.add('discard-history-card');
+      const ang = underAngles[idx % underAngles.length];
+      const [ox, oy] = underOffsets[idx % underOffsets.length];
+      hEl.style.transform = `translate(${ox}px, ${oy}px) rotate(${ang}deg)`;
+      hEl.style.zIndex = String(idx + 1);
+      this.el.discardPileMount.appendChild(hEl);
+    });
+
+    const topDiscard = recentDiscards[recentDiscards.length - 1];
+    const topEl = this.createPlayingCard(topDiscard, {
+      showPoints: false,
+      disabled: !canPickupDiscard && !canClickDiscardToDropDeckCard,
+    });
+    topEl.classList.add('is-top-discard');
+    if (this.arrivingKeys.has('discard')) {
+      topEl.classList.add('is-arriving-card');
+    }
+
+    if (canPickupDiscard) {
+      topEl.classList.add('is-clickable');
+      topEl.addEventListener('pointerdown', (e) =>
+        this.startCardDrag(e, { sourceType: 'discard', card: topDiscard }, topEl)
+      );
+      topEl.addEventListener('click', () => {
+        if (Date.now() < this.suppressClickUntil) return;
+        this.handlers.onPickupDiscardClick();
+      });
+    } else if (canClickDiscardToDropDeckCard) {
+      topEl.classList.add('is-clickable');
+      topEl.addEventListener('click', () => {
+        if (Date.now() < this.suppressClickUntil) return;
+        this.handlers.onDiscardDrawnClick();
+      });
+    }
+
+    this.el.discardPileMount.appendChild(topEl);
+  }
+
   renderCornerControls(game) {
     const canCallDutch =
       game.phase === 'playing' &&
@@ -1616,7 +1818,508 @@ export class DutchUI {
   }
 
   /* =====================================================
-     Modals
+     Online 2–4 Player Board Render
+     ===================================================== */
+  renderOnline(state, roomMeta, localUi = {}) {
+    if (!state || state.status !== 'active') return;
+
+    const me = Number(roomMeta.me);
+    const seatOrder = toArr(state.seatOrder).map(Number);
+    const opponents = getClockwiseOpponents(seatOrder, me);
+    const oppCount = Math.max(1, opponents.length);
+    document.body.dataset.oppCount = String(oppCount);
+    this.el.opponentsGrid.dataset.oppCount = String(oppCount);
+
+    const handLengths = seatOrder.map((s) => toArr(state.hands?.[s]).length);
+    const maxSlotsNow = Math.max(Number(state.cardCount) || 4, ...handLengths);
+    document.body.dataset.cardCount = maxSlotsNow >= 7 ? '8' : maxSlotsNow >= 5 ? '6' : '4';
+
+    // Topbar online badges
+    this.el.roomCodePill.classList.remove('hidden');
+    this.el.roomCodeTopVal.textContent = roomMeta.room || '----';
+    this.el.btnRestart.classList.add('hidden');
+    this.el.btnLeaveOnline.classList.remove('hidden');
+    this.el.chaosTopbarBadge.classList.toggle('hidden', !state.chaosMode);
+
+    const getName = (seat) => {
+      const custom = roomMeta.playerNames?.[seat];
+      return custom || `Gracz ${seat}`;
+    };
+
+    const myCustomNick = roomMeta.playerNames?.[me];
+    this.el.playerZoneName.textContent = myCustomNick ? `${myCustomNick} (Ty)` : 'Ty';
+    this.el.playerHostBadge.classList.toggle('hidden', !roomMeta.isHost);
+
+    const turnSeat = Number(state.turn);
+    const myTurn = state.phase === 'playing' && turnSeat === me;
+    const callerSeat = Number(state.dutchCaller) || 0;
+
+    this.el.playerZone.classList.toggle(
+      'is-post-move-window',
+      state.phase === 'playing' &&
+        ((myTurn && state.subphase === 'post_move') || state.subphase === 'final_burn')
+    );
+
+    // Scoreboard pills for 2–4 players
+    const orderedForScore = [me, ...opponents];
+    const scorePills = orderedForScore.map((s) => {
+      const handIds = toArr(state.hands?.[s]);
+      const deckColor = this.getOnlineDeckColor(s, me, seatOrder);
+      const colorClass =
+        s === me
+          ? 'score-player'
+          : deckColor === 'purple'
+            ? 'score-purple'
+            : deckColor === 'slate'
+              ? 'score-slate'
+              : 'score-bot';
+
+      let val = '';
+      if (state.phase === 'round_over') {
+        const pts = handIds.reduce((sum, id) => sum + (cardFromId(id)?.points ?? 0), 0);
+        const tot = Number(state.matchScores?.[s]) || 0;
+        val = state.matchFormat === 'match50' ? `${pts} (Σ ${tot})` : `${pts} pkt`;
+      } else if (state.matchFormat === 'match50') {
+        val = `${Number(state.matchScores?.[s]) || 0}/${MATCH_TARGET_POINTS}`;
+      } else {
+        val = `${handIds.length}`;
+      }
+
+      return {
+        label: s === me ? 'Ty' : getName(s),
+        value: val,
+        colorClass,
+        active: state.phase === 'playing' && turnSeat === s && state.subphase !== 'final_burn',
+      };
+    });
+
+    const presentSet = new Set(roomMeta.presentSeats || []);
+    const liveSeats = seatOrder.filter((s) => presentSet.has(s));
+
+    let turnText = '';
+    let dutchAlert = false;
+    if (state.phase === 'peek') {
+      const readyCount = liveSeats.filter((s) => Boolean(state.peekReady?.[s])).length;
+      turnText = `Podgląd (${readyCount}/${liveSeats.length})`;
+    } else if (state.phase === 'round_over') {
+      turnText = 'Koniec rundy';
+    } else if (state.subphase === 'final_burn') {
+      turnText = 'Ostatni zrzut!';
+      dutchAlert = true;
+    } else if (callerSeat > 0) {
+      turnText = myTurn ? 'Twoja ostatnia tura!' : `Ostatnia: ${getName(turnSeat)}`;
+      dutchAlert = true;
+    } else {
+      turnText = myTurn ? 'Twoja tura' : `Tura: ${getName(turnSeat)}`;
+    }
+
+    this.renderScoreboardPills(scorePills, turnText, dutchAlert);
+
+    const lockText = state.chaosMode ? '🔥 DUTCH!' : 'DUTCH!';
+    this.el.playerDutchTag.textContent = lockText;
+    this.el.playerDutchTag.classList.toggle('is-chaos-open', Boolean(state.chaosMode));
+    this.el.playerDutchTag.classList.toggle('hidden', callerSeat !== me);
+
+    // Stage Callout
+    this.renderOnlineStageCallout(state, roomMeta, localUi, liveSeats);
+
+    // Opponents panels (1..3 clockwise)
+    this.el.opponentsGrid.innerHTML = '';
+    opponents.forEach((oppSeat) => {
+      const deckColor = this.getOnlineDeckColor(oppSeat, me, seatOrder);
+      const panel = document.createElement('div');
+      panel.className = 'opponent-panel';
+      if (state.phase === 'playing' && turnSeat === oppSeat && state.subphase !== 'final_burn') {
+        panel.classList.add('is-active-turn');
+      }
+      if (!presentSet.has(oppSeat)) {
+        panel.classList.add('is-offline');
+      }
+
+      const header = document.createElement('div');
+      header.className = 'zone-header';
+      const title = document.createElement('div');
+      title.className = 'zone-title';
+
+      const dot = document.createElement('span');
+      dot.className = `dot dot-${deckColor}`;
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = getName(oppSeat);
+      title.append(dot, nameSpan);
+
+      if (oppSeat === roomMeta.hostSeat) {
+        const hTag = document.createElement('span');
+        hTag.className = 'pill-tag pill-host';
+        hTag.textContent = '👑';
+        title.appendChild(hTag);
+      }
+
+      if (state.phase === 'peek' && state.peekReady?.[oppSeat]) {
+        const rTag = document.createElement('span');
+        rTag.className = 'pill-tag pill-ready';
+        rTag.textContent = 'Gotowy ✓';
+        title.appendChild(rTag);
+      } else if (!presentSet.has(oppSeat)) {
+        const offTag = document.createElement('span');
+        offTag.className = 'pill-tag';
+        offTag.textContent = 'Offline';
+        title.appendChild(offTag);
+      }
+
+      if (callerSeat === oppSeat) {
+        const dTag = document.createElement('span');
+        dTag.className = `dutch-lock-tag${state.chaosMode ? ' is-chaos-open' : ''}`;
+        dTag.textContent = lockText;
+        title.appendChild(dTag);
+      }
+
+      header.appendChild(title);
+      const slotsRow = document.createElement('div');
+      slotsRow.className = 'slots-row bot-slots-row';
+      panel.append(header, slotsRow);
+      this.el.opponentsGrid.appendChild(panel);
+
+      this.renderOnlineSeatCards(state, roomMeta, localUi, oppSeat, deckColor, slotsRow);
+    });
+
+    // Local player cards
+    this.renderOnlineSeatCards(state, roomMeta, localUi, me, 'red', this.el.playerSlots);
+
+    // Center piles & floating held card
+    this.renderOnlineCenterAndHeld(state, roomMeta, seatOrder);
+
+    // Corner buttons
+    const canCallDutch =
+      state.phase === 'playing' &&
+      myTurn &&
+      state.subphase === 'choose' &&
+      !callerSeat;
+    this.el.btnCallDutch.classList.toggle('hidden', !canCallDutch);
+    this.el.btnShowSummary.classList.toggle('hidden', state.phase !== 'round_over');
+  }
+
+  renderOnlineStageCallout(state, roomMeta, localUi, liveSeats) {
+    this.el.stageCalloutActions.innerHTML = '';
+    const me = Number(roomMeta.me);
+    const myHand = toArr(state.hands?.[me]);
+    const myTurn = state.phase === 'playing' && Number(state.turn) === me;
+
+    if (state.phase === 'peek') {
+      this.el.stageCallout.classList.remove('hidden');
+      const myPeeked = toArr(state.peekIndices?.[me]);
+      const needed = Math.min(2, myHand.length);
+      const amReady = Boolean(state.peekReady?.[me]);
+
+      if (amReady) {
+        const readyCount = liveSeats.filter((s) => Boolean(state.peekReady?.[s])).length;
+        this.el.stageCalloutTitle.textContent = `Czekanie na graczy (${readyCount}/${liveSeats.length})…`;
+      } else if (myPeeked.length < needed) {
+        const rem = needed - myPeeked.length;
+        this.el.stageCalloutTitle.textContent = `Odkryj ${rem} ${rem === 1 ? 'kartę' : 'karty'} na start`;
+      } else {
+        this.el.stageCalloutTitle.textContent = 'Zapamiętaj karty';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-gold btn-sm';
+        btn.textContent = 'Gotowy!';
+        btn.addEventListener('click', () => this.handlers.onFinishInitialPeek());
+        this.el.stageCalloutActions.appendChild(btn);
+      }
+      return;
+    }
+
+    if (state.phase === 'playing' && state.subphase === 'final_burn') {
+      this.el.stageCallout.classList.remove('hidden');
+      const voted = Boolean(state.finalBurnReady?.[me]);
+      if (voted) {
+        const readyCount = liveSeats.filter((s) => Boolean(state.finalBurnReady?.[s])).length;
+        this.el.stageCalloutTitle.textContent = `Odsłanianie kart (${readyCount}/${liveSeats.length})…`;
+      } else {
+        this.el.stageCalloutTitle.textContent = 'Ostatnia chwila na zrzut par';
+        const doneBtn = document.createElement('button');
+        doneBtn.type = 'button';
+        doneBtn.className = 'btn btn-gold btn-sm';
+        doneBtn.textContent = 'Odkryj karty';
+        doneBtn.addEventListener('click', () => this.handlers.onFinishFinalBurn());
+        this.el.stageCalloutActions.appendChild(doneBtn);
+      }
+      return;
+    }
+
+    if (myTurn) {
+      if (state.subphase === 'power_queen') {
+        this.el.stageCallout.classList.remove('hidden');
+        this.el.stageCalloutTitle.textContent = 'Możesz podejrzeć jedną kartę';
+        const skip = document.createElement('button');
+        skip.type = 'button';
+        skip.className = 'btn btn-ghost btn-sm';
+        skip.textContent = 'Pomiń';
+        skip.addEventListener('click', () => this.handlers.onSkipPower());
+        this.el.stageCalloutActions.appendChild(skip);
+        return;
+      }
+
+      if (state.subphase === 'power_jack') {
+        this.el.stageCallout.classList.remove('hidden');
+        const pick = localUi.jackFirstPick;
+        if (!pick) {
+          this.el.stageCalloutTitle.textContent = 'Wybierz dwie karty do zamiany';
+        } else if (pick.seat === me) {
+          this.el.stageCalloutTitle.textContent = 'Wybierz kartę innego gracza';
+        } else {
+          this.el.stageCalloutTitle.textContent = 'Wybierz drugą kartę innego gracza';
+        }
+        const skip = document.createElement('button');
+        skip.type = 'button';
+        skip.className = 'btn btn-ghost btn-sm';
+        skip.textContent = 'Pomiń';
+        skip.addEventListener('click', () => this.handlers.onSkipPower());
+        this.el.stageCalloutActions.appendChild(skip);
+        return;
+      }
+    }
+
+    this.el.stageCallout.classList.add('hidden');
+  }
+
+  renderOnlineSeatCards(state, roomMeta, localUi, seat, deckColor, container) {
+    container.innerHTML = '';
+    const me = Number(roomMeta.me);
+    const isMe = seat === me;
+    const handIds = toArr(state.hands?.[seat]);
+    const myTurn = state.phase === 'playing' && Number(state.turn) === me;
+    const discIds = toArr(state.discard);
+    const powerBusy =
+      state.subphase === 'power_queen' ||
+      state.subphase === 'power_queen_view' ||
+      state.subphase === 'power_jack';
+    const meHolding =
+      myTurn && (state.subphase === 'drawn_deck' || state.subphase === 'take_discard');
+    const canDragBurnNow =
+      isMe &&
+      state.phase === 'playing' &&
+      discIds.length > 0 &&
+      handIds.length > 0 &&
+      !powerBusy &&
+      !meHolding;
+
+    const myPeekIndices = isMe ? toArr(state.peekIndices?.[me]).map(Number) : [];
+    const neededInitial = Math.min(2, handIds.length);
+    const seatLockedByDutch =
+      !state.chaosMode && Number(state.dutchCaller) === seat;
+
+    handIds.forEach((cardId, idx) => {
+      const card = cardFromId(cardId);
+      if (!card) return;
+
+      const slotKey = `${seat}:${idx}`;
+      const box = document.createElement('div');
+      box.className = 'card-slot';
+      box.dataset.slotBox = slotKey;
+      if (this.arrivingKeys.has(slotKey)) {
+        box.classList.add('is-arriving');
+      }
+      if (
+        state.phase === 'playing' &&
+        state.subphase === 'power_queen_view' &&
+        Number(state.queenTarget?.targetSeat) === seat &&
+        Number(state.queenTarget?.targetIndex) === idx
+      ) {
+        box.classList.add('is-queen-lifted');
+      }
+      if (isMe) {
+        box.dataset.playerSlot = String(idx);
+      }
+
+      const flashClass = this.slotFlashes.get(slotKey) || null;
+      const isChosenInitialPeek =
+        isMe && state.phase === 'peek' && !state.peekReady?.[me] && myPeekIndices.includes(idx);
+      const isWrongReveal =
+        this.tempWrongReveal?.side === String(seat) && this.tempWrongReveal?.index === idx;
+      const isRoundOver = state.phase === 'round_over';
+
+      if (isChosenInitialPeek || isWrongReveal || isRoundOver) {
+        const cardEl = this.createPlayingCard(card, {
+          peeked: isChosenInitialPeek,
+          wrongReveal: isWrongReveal,
+          flashClass,
+          showPoints: isRoundOver,
+          disabled: true,
+        });
+        box.appendChild(cardEl);
+        container.appendChild(box);
+        return;
+      }
+
+      let interactive = false;
+      let draggableBurn = false;
+      let powerTarget = false;
+      let selectedJack = false;
+
+      if (
+        isMe &&
+        state.phase === 'peek' &&
+        !state.peekReady?.[me] &&
+        myPeekIndices.length < neededInitial
+      ) {
+        interactive = true;
+        powerTarget = true;
+      } else {
+        if (canDragBurnNow) {
+          draggableBurn = true;
+        }
+        if (myTurn) {
+          if (isMe && (state.subphase === 'drawn_deck' || state.subphase === 'take_discard')) {
+            interactive = true;
+          } else if (state.subphase === 'power_queen') {
+            interactive = true;
+            powerTarget = true;
+          } else if (state.subphase === 'power_jack' && !seatLockedByDutch) {
+            const pick = localUi.jackFirstPick;
+            selectedJack = Boolean(pick && pick.seat === seat && pick.index === idx);
+            const canPickThisSeat = !pick || pick.seat !== seat || selectedJack;
+            if (canPickThisSeat) {
+              interactive = true;
+              powerTarget = !selectedJack;
+            }
+          }
+        }
+      }
+
+      const backEl = this.createFaceDownCard(deckColor, {
+        interactive,
+        draggableBurn,
+        powerTarget,
+        selectedJack,
+        flashClass,
+      });
+      backEl.dataset.slotIndex = String(idx);
+
+      if (draggableBurn) {
+        backEl.addEventListener('pointerdown', (e) =>
+          this.startCardDrag(
+            e,
+            { sourceType: 'player_burn', card, slotIndex: idx },
+            backEl
+          )
+        );
+      }
+
+      if (interactive) {
+        backEl.addEventListener('click', () => {
+          if (Date.now() < this.suppressClickUntil) return;
+          this.handlers.onSlotClick(seat, idx);
+        });
+      }
+
+      box.appendChild(backEl);
+      container.appendChild(box);
+    });
+  }
+
+  renderOnlineCenterAndHeld(state, roomMeta, seatOrder) {
+    const me = Number(roomMeta.me);
+    const turnSeat = Number(state.turn);
+    const myTurn = state.phase === 'playing' && turnSeat === me;
+
+    const isPowerActive =
+      state.phase === 'playing' &&
+      (state.subphase === 'power_queen' ||
+        state.subphase === 'power_queen_view' ||
+        state.subphase === 'power_jack');
+
+    const heldId =
+      state.subphase === 'drawn_deck'
+        ? state.drawnCard
+        : state.subphase === 'take_discard'
+          ? state.heldDiscardCard
+          : null;
+    const heldCard = cardFromId(heldId);
+    const isHolding =
+      state.phase === 'playing' &&
+      (state.subphase === 'drawn_deck' || state.subphase === 'take_discard') &&
+      Boolean(heldCard);
+
+    this.el.centerPiles.classList.toggle('is-receded', isHolding && myTurn);
+    this.el.centerPiles.classList.toggle('is-dimmed-for-power', isPowerActive);
+
+    const deckIds = toArr(state.deck);
+    const discIds = toArr(state.discard);
+    const canDrawDeck = myTurn && state.subphase === 'choose';
+    this.el.drawPileBtn.disabled = !canDrawDeck;
+    this.el.drawPileBtn.classList.toggle('is-invited', canDrawDeck);
+    this.el.drawCountBadge.textContent = String(deckIds.length);
+
+    const recentDiscards = discIds
+      .slice(-4)
+      .map((id) => cardFromId(id))
+      .filter(Boolean);
+    this.renderDiscardStack(
+      recentDiscards,
+      myTurn && state.subphase === 'choose',
+      myTurn && state.subphase === 'drawn_deck'
+    );
+
+    this.el.heldCardMount.innerHTML = '';
+    this.el.heldActions.innerHTML = '';
+
+    if (!isHolding) {
+      this.el.heldCardStage.classList.add('hidden');
+      this.el.heldCardStage.classList.remove('is-bot-holding');
+      return;
+    }
+
+    this.el.heldCardStage.classList.remove('hidden');
+
+    if (!myTurn) {
+      this.el.heldCardStage.classList.add('is-bot-holding');
+      // If opponent picked up the face-up discard card, everyone knows it; if drawn from deck, show their deck back!
+      const oppEl =
+        state.subphase === 'take_discard'
+          ? this.createPlayingCard(heldCard, { showPoints: false, disabled: true })
+          : this.createFaceDownCard(this.getOnlineDeckColor(turnSeat, me, seatOrder), {
+              interactive: false,
+            });
+      if (this.arrivingKeys.has('held')) oppEl.classList.add('is-arriving-card');
+      this.el.heldCardMount.appendChild(oppEl);
+      return;
+    }
+
+    this.el.heldCardStage.classList.remove('is-bot-holding');
+    const fromDeck = state.subphase === 'drawn_deck';
+    const cardEl = this.createPlayingCard(heldCard, { showPoints: false });
+    if (this.arrivingKeys.has('held')) {
+      cardEl.classList.add('is-arriving-card');
+    }
+
+    cardEl.addEventListener('pointerdown', (e) =>
+      this.startCardDrag(
+        e,
+        { sourceType: fromDeck ? 'held_deck' : 'held_discard', card: heldCard },
+        cardEl
+      )
+    );
+    this.el.heldCardMount.appendChild(cardEl);
+
+    if (fromDeck) {
+      const dropBtn = document.createElement('button');
+      dropBtn.type = 'button';
+      dropBtn.className = heldCard.power ? 'btn btn-gold btn-sm' : 'btn btn-accent btn-sm';
+      dropBtn.textContent = 'Odrzuć';
+      dropBtn.addEventListener('click', () => this.handlers.onDiscardDrawnClick());
+      this.el.heldActions.appendChild(dropBtn);
+    } else {
+      const backBtn = document.createElement('button');
+      backBtn.type = 'button';
+      backBtn.className = 'btn btn-ghost btn-sm';
+      backBtn.textContent = 'Odłóż';
+      backBtn.addEventListener('click', () => this.handlers.onCancelHeldDiscard());
+      this.el.heldActions.appendChild(backBtn);
+    }
+  }
+
+  /* =====================================================
+     Start Menu, Online Entry, Waiting Room & End Modals
      ===================================================== */
   updateBestScoreDisplay(bestPts, diffLabel, cardCount) {
     if (bestPts !== null && bestPts !== undefined) {
@@ -1626,14 +2329,123 @@ export class DutchUI {
     }
   }
 
-  showStartModal() {
+  setStartSubpanel(mode = 'mode') {
+    const showBot = mode === 'bot';
+    this.el.menuMode.classList.toggle('hidden', showBot);
+    this.el.menuBot.classList.toggle('hidden', !showBot);
+  }
+
+  showStartModal(subpanel = 'mode') {
+    this.setStartSubpanel(subpanel);
     this.el.startOverlay.classList.remove('hidden');
+    this.el.onlineEntryOverlay.classList.add('hidden');
+    this.el.roomWaitingOverlay.classList.add('hidden');
     this.el.endOverlay.classList.add('hidden');
     this.el.rulesOverlay.classList.add('hidden');
   }
 
   hideStartModal() {
     this.el.startOverlay.classList.add('hidden');
+  }
+
+  setOnlineEntryModal({ open, needsConfig = false, status = '' }) {
+    if (!open) {
+      this.el.onlineEntryOverlay.classList.add('hidden');
+      return;
+    }
+    this.el.startOverlay.classList.add('hidden');
+    this.el.roomWaitingOverlay.classList.add('hidden');
+    this.el.onlineEntryOverlay.classList.remove('hidden');
+    if (status) {
+      this.el.lobbyStatus.textContent = status;
+    }
+    if (needsConfig) {
+      this.el.firebaseSetupBox.classList.remove('hidden');
+    }
+  }
+
+  renderWaitingRoom(roomMeta) {
+    if (!roomMeta.active || (roomMeta.state && roomMeta.state.status === 'active')) {
+      this.el.roomWaitingOverlay.classList.add('hidden');
+      return;
+    }
+
+    this.el.startOverlay.classList.add('hidden');
+    this.el.onlineEntryOverlay.classList.add('hidden');
+    this.el.endOverlay.classList.add('hidden');
+    this.el.roomWaitingOverlay.classList.remove('hidden');
+
+    this.el.waitingRoomCode.textContent = roomMeta.room || '----';
+    const present = roomMeta.presentSeats || [];
+    this.el.waitingCountBadge.textContent = `${present.length} / ${MAX_PLAYERS}`;
+
+    // 4-slot player roster
+    this.el.waitingPlayersList.innerHTML = '';
+    const dotColors = ['red', 'blue', 'purple', 'slate'];
+    for (let s = 1; s <= MAX_PLAYERS; s++) {
+      const card = document.createElement('div');
+      const occupied = present.includes(s);
+      card.className = `waiting-seat-card${occupied ? '' : ' is-empty'}${
+        s === roomMeta.me ? ' is-me' : ''
+      }`;
+
+      if (occupied) {
+        const left = document.createElement('div');
+        left.className = 'waiting-seat-left';
+        const dot = document.createElement('span');
+        const c = s === roomMeta.me ? 'red' : dotColors[s % dotColors.length];
+        dot.className = `dot dot-${c === 'red' ? 'player' : c}`;
+        const nm = document.createElement('span');
+        nm.className = 'waiting-seat-name';
+        const rawName = roomMeta.playerNames?.[s] || `Gracz ${s}`;
+        nm.textContent = s === roomMeta.me ? `${rawName} (Ty)` : rawName;
+        left.append(dot, nm);
+        card.appendChild(left);
+
+        if (s === roomMeta.hostSeat) {
+          const badge = document.createElement('span');
+          badge.className = 'pill-tag pill-host';
+          badge.textContent = '👑 Host';
+          card.appendChild(badge);
+        }
+      } else {
+        card.textContent = `Miejsce ${s} — wolne…`;
+      }
+
+      this.el.waitingPlayersList.appendChild(card);
+    }
+
+    // Room settings sync
+    const cfg = roomMeta.settings || { cardCount: 4, chaosMode: false, matchFormat: 'single' };
+    this.el.waitingSettingsBox.classList.toggle('is-readonly', !roomMeta.isHost);
+    this.el.waitingHostHint.textContent = roomMeta.isHost
+      ? 'Ty wybierasz zasady stołu'
+      : 'Ustawienia wybiera host';
+
+    document.querySelectorAll('#room-count-grid .diff-btn').forEach((btn) => {
+      btn.classList.toggle('selected', Number(btn.dataset.count) === Number(cfg.cardCount));
+    });
+    document.querySelectorAll('#room-chaos-grid .diff-btn').forEach((btn) => {
+      const isChaos = btn.dataset.chaos === 'on';
+      btn.classList.toggle('selected', isChaos === Boolean(cfg.chaosMode));
+    });
+    document.querySelectorAll('#room-format-grid .diff-btn').forEach((btn) => {
+      btn.classList.toggle('selected', btn.dataset.format === cfg.matchFormat);
+    });
+
+    // Host start button vs Guest waiting note
+    if (roomMeta.isHost) {
+      this.el.btnHostStart.classList.remove('hidden');
+      this.el.waitingGuestNote.classList.add('hidden');
+      const enough = present.length >= MIN_PLAYERS;
+      this.el.btnHostStart.disabled = !enough;
+      this.el.btnHostStart.textContent = enough
+        ? `Rozpocznij grę! (${present.length} graczy)`
+        : 'Czekanie na min. 2. gracza…';
+    } else {
+      this.el.btnHostStart.classList.add('hidden');
+      this.el.waitingGuestNote.classList.remove('hidden');
+    }
   }
 
   showRulesModal() {
@@ -1648,6 +2460,10 @@ export class DutchUI {
     const res = game.lastRoundResult;
     if (!res) return;
     const diffCfg = BOT_CONFIGS[game.difficulty] || BOT_CONFIGS.medium;
+
+    this.el.btnReturnRoomLobby.classList.add('hidden');
+    this.el.btnNextRound.disabled = false;
+    this.el.btnBackMenu.textContent = 'Menu';
 
     const isMatch = res.matchFormat === 'match50';
     const finalWinner = isMatch && res.matchOver ? res.matchWinner : res.roundWinner;
@@ -1718,13 +2534,124 @@ export class DutchUI {
     this.el.endOverlay.classList.remove('hidden');
   }
 
-  buildRevealRow(title, slots) {
+  showOnlineEndModal(state, roomMeta) {
+    const res = state?.result;
+    if (!res) return;
+
+    const me = Number(roomMeta.me);
+    const seats = toArr(state.seatOrder).map(Number);
+    const getName = (s) => (s === me ? 'Ty' : roomMeta.playerNames?.[s] || `Gracz ${s}`);
+
+    const isMatch = res.matchFormat === 'match50';
+    const winners = toArr(isMatch && res.matchOver ? res.matchWinners : res.roundWinners).map(
+      Number
+    );
+    const iWon = winners.includes(me);
+    const isTie = winners.length > 1;
+
+    if (iWon) {
+      this.el.endEmoji.textContent = '♛';
+      this.el.endTitle.textContent =
+        isTie
+          ? 'Wspólne zwycięstwo!'
+          : isMatch && res.matchOver
+            ? 'Wygrałeś mecz!'
+            : isMatch
+              ? `Runda ${res.roundNumber} dla Ciebie!`
+              : 'Wygrałeś rozdanie!';
+      this.launchConfetti();
+    } else {
+      const winnerNames = winners.map((s) => roomMeta.playerNames?.[s] || `Gracz ${s}`).join(', ');
+      this.el.endEmoji.textContent = '♠';
+      this.el.endTitle.textContent =
+        isMatch && res.matchOver ? `Mecz wygrywa ${winnerNames}!` : `Wygrywa ${winnerNames}!`;
+    }
+
+    if (res.endReason === 'opponent_left') {
+      this.el.endSubtitle.textContent = 'Pozostali gracze opuścili pokój.';
+    } else if (res.endReason === 'empty_hand') {
+      this.el.endSubtitle.textContent = `${getName(res.actorSeat)} pozbył(a) się wszystkich kart (0 pkt)!`;
+    } else if (res.failedDutchSeat) {
+      this.el.endSubtitle.textContent = `Przebito wywołanie DUTCH gracza: ${getName(res.failedDutchSeat)}!`;
+    } else {
+      this.el.endSubtitle.textContent = isMatch
+        ? `Runda ${res.roundNumber} · Mecz do ${MATCH_TARGET_POINTS} pkt`
+        : `Rozdanie na ${seats.length} graczy`;
+    }
+
+    // Ranked reveal standings (sorted by round points, or match score when matchOver)
+    const sortedSeats = [...seats].sort((a, b) => {
+      if (isMatch && res.matchOver) {
+        return (Number(res.matchScores?.[a]) || 0) - (Number(res.matchScores?.[b]) || 0);
+      }
+      return (Number(res.addedPoints?.[a]) || 0) - (Number(res.addedPoints?.[b]) || 0);
+    });
+
+    this.el.revealSummary.innerHTML = '';
+    sortedSeats.forEach((s, idx) => {
+      const cards = toArr(state.hands?.[s])
+        .map((id) => cardFromId(id))
+        .filter(Boolean);
+      const pts = Number(res.addedPoints?.[s]) || 0;
+      const pen = Number(res.penalties?.[s]) || 0;
+      const tot = Number(res.matchScores?.[s]) || 0;
+      const ptsText = isMatch
+        ? `${pts} pkt${pen ? ' (+5)' : ''} · Σ ${tot}`
+        : `${pts} pkt`;
+      const row = this.buildRevealRow(
+        `${getName(s)} — ${ptsText}`,
+        cards,
+        idx + 1,
+        winners.includes(s)
+      );
+      this.el.revealSummary.appendChild(row);
+    });
+
+    const myRank = sortedSeats.indexOf(me) + 1;
+    const myAdded = Number(res.addedPoints?.[me]) || 0;
+    const myStats = state.stats?.[me] || { burns: 0, penalties: 0 };
+
+    this.el.statPLabel.textContent = 'Twoje miejsce';
+    this.el.statPPts.textContent = `${myRank}. / ${seats.length}`;
+    this.el.statBLabel.textContent = 'Twoje punkty';
+    this.el.statBPts.textContent = `${myAdded} pkt`;
+    this.el.statBurns.textContent = `${Number(myStats.burns) || 0} / ${Number(myStats.penalties) || 0}`;
+    this.el.statMatchLabel.textContent = isMatch ? `Suma (do ${MATCH_TARGET_POINTS})` : 'Pokój';
+    this.el.statMatch.textContent = isMatch
+      ? `${Number(res.matchScores?.[me]) || 0} pkt`
+      : roomMeta.room || '—';
+
+    this.el.btnBackMenu.textContent = 'Opuść pokój';
+
+    if (roomMeta.isHost) {
+      this.el.btnNextRound.disabled = false;
+      this.el.btnNextRound.textContent =
+        isMatch && !res.matchOver
+          ? `Rozdaj rundę ${res.roundNumber + 1}!`
+          : 'Zagrajcie jeszcze raz!';
+      this.el.btnReturnRoomLobby.classList.remove('hidden');
+    } else {
+      this.el.btnNextRound.disabled = true;
+      this.el.btnNextRound.textContent = 'Czekanie na decyzję hosta…';
+      this.el.btnReturnRoomLobby.classList.add('hidden');
+    }
+
+    this.el.endOverlay.classList.remove('hidden');
+  }
+
+  buildRevealRow(title, slots, rankNum = null, isWinner = false) {
     const row = document.createElement('div');
     row.className = 'reveal-hand-row';
 
     const who = document.createElement('span');
     who.className = 'reveal-hand-who';
-    who.textContent = title;
+    if (rankNum !== null) {
+      const badge = document.createElement('span');
+      badge.className = `reveal-rank-badge${isWinner ? ' is-winner' : ''}`;
+      badge.textContent = `${rankNum}.`;
+      who.appendChild(badge);
+    }
+    who.appendChild(document.createTextNode(title));
     row.appendChild(who);
 
     const wrap = document.createElement('div');
