@@ -1,6 +1,6 @@
-import { BOT_CONFIGS } from './bot.js?v=8';
-import { MATCH_TARGET_POINTS } from './game.js?v=8';
-import { cardFromId, MAX_PLAYERS, MIN_PLAYERS, toArr } from './online.js?v=8';
+import { BOT_CONFIGS } from './bot.js?v=9';
+import { MATCH_TARGET_POINTS } from './game.js?v=9';
+import { cardFromId, MAX_PLAYERS, MIN_PLAYERS, toArr } from './online.js?v=9';
 
 /**
  * Traditional playing-card pip coordinates [x%, y%, inverted?] for ranks 2–10.
@@ -203,7 +203,6 @@ export class DutchUI {
       opponentsGrid: document.getElementById('opponents-grid'),
       playerZone: document.getElementById('player-zone'),
       playerZoneName: document.getElementById('player-zone-name'),
-      playerHostBadge: document.getElementById('player-host-badge'),
       tableSurface: document.getElementById('table-surface'),
       fxLayer: document.getElementById('fx-layer'),
       queenPeekOverlay: document.getElementById('queen-peek-overlay'),
@@ -249,12 +248,12 @@ export class DutchUI {
       btnLeaveOnline: document.getElementById('btn-leave-online'),
 
       startOverlay: document.getElementById('start-overlay'),
-      menuMode: document.getElementById('menu-mode'),
+      tabModeBot: document.getElementById('tab-mode-bot'),
+      tabModeOnline: document.getElementById('tab-mode-online'),
       menuBot: document.getElementById('menu-bot'),
-      startNickInput: document.getElementById('start-nick-input'),
+      menuOnline: document.getElementById('menu-online'),
       bestScoreLabel: document.getElementById('best-score-label'),
 
-      onlineEntryOverlay: document.getElementById('online-entry-overlay'),
       lobbyNickInput: document.getElementById('lobby-nick-input'),
       lobbyStatus: document.getElementById('lobby-status'),
       firebaseSetupBox: document.getElementById('firebase-setup-box'),
@@ -263,10 +262,8 @@ export class DutchUI {
 
       roomWaitingOverlay: document.getElementById('room-waiting-overlay'),
       waitingRoomCode: document.getElementById('waiting-room-code'),
-      waitingCountBadge: document.getElementById('waiting-count-badge'),
       waitingPlayersList: document.getElementById('waiting-players-list'),
       waitingSettingsBox: document.getElementById('waiting-settings-box'),
-      waitingHostHint: document.getElementById('waiting-host-hint'),
       btnHostStart: document.getElementById('btn-host-start'),
       waitingGuestNote: document.getElementById('waiting-guest-note'),
 
@@ -1335,7 +1332,6 @@ export class DutchUI {
     this.el.roomCodePill.classList.add('hidden');
     this.el.btnLeaveOnline.classList.add('hidden');
     this.el.btnRestart.classList.remove('hidden');
-    this.el.playerHostBadge.classList.add('hidden');
     this.el.playerZoneName.textContent = 'Ty';
 
     const diffCfg = BOT_CONFIGS[game.difficulty] || BOT_CONFIGS.medium;
@@ -1488,15 +1484,15 @@ export class DutchUI {
       const needed = Math.min(2, game.slots.player.length);
       this.el.stageCallout.classList.remove('hidden');
       if (count < needed) {
-        this.el.stageCalloutTitle.textContent = `Odkryj ${needed - count} ${
-          needed - count === 1 ? 'kartę' : 'karty'
-        } na start`;
+        const rem = needed - count;
+        this.el.stageCalloutTitle.textContent =
+          rem === 1 ? 'Odkryj 1 kartę' : `Odkryj ${rem} karty`;
       } else {
-        this.el.stageCalloutTitle.textContent = 'Zapamiętaj karty';
+        this.el.stageCalloutTitle.textContent = 'Gotowe?';
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'btn btn-gold btn-sm';
-        btn.textContent = 'Graj!';
+        btn.textContent = 'Graj';
         btn.addEventListener('click', () => this.handlers.onFinishInitialPeek());
         this.el.stageCalloutActions.appendChild(btn);
       }
@@ -1506,11 +1502,11 @@ export class DutchUI {
     if (game.phase === 'playing' && game.turn === 'player') {
       if (game.subphase === 'final_burn') {
         this.el.stageCallout.classList.remove('hidden');
-        this.el.stageCalloutTitle.textContent = 'Ostatnia chwila na zrzut par';
+        this.el.stageCalloutTitle.textContent = 'Zrzut par';
         const doneBtn = document.createElement('button');
         doneBtn.type = 'button';
         doneBtn.className = 'btn btn-gold btn-sm';
-        doneBtn.textContent = 'Odkryj karty';
+        doneBtn.textContent = 'Koniec';
         doneBtn.addEventListener('click', () => this.handlers.onFinishFinalBurn());
         this.el.stageCalloutActions.appendChild(doneBtn);
         return;
@@ -1518,7 +1514,7 @@ export class DutchUI {
 
       if (game.subphase === 'power_queen') {
         this.el.stageCallout.classList.remove('hidden');
-        this.el.stageCalloutTitle.textContent = 'Możesz podejrzeć jedną kartę';
+        this.el.stageCalloutTitle.textContent = 'Podejrzyj kartę';
         const skip = document.createElement('button');
         skip.type = 'button';
         skip.className = 'btn btn-ghost btn-sm';
@@ -1533,9 +1529,9 @@ export class DutchUI {
         const pSel = game.jackSelection.playerIndex;
         const bSel = game.jackSelection.botIndex;
         if (pSel === null && bSel === null) {
-          this.el.stageCalloutTitle.textContent = 'Wybierz dwie karty do zamiany';
+          this.el.stageCalloutTitle.textContent = 'Zamień 2 karty';
         } else if (pSel !== null && bSel === null) {
-          this.el.stageCalloutTitle.textContent = 'Wybierz kartę przeciwnika';
+          this.el.stageCalloutTitle.textContent = 'Wybierz kartę bota';
         } else {
           this.el.stageCalloutTitle.textContent = 'Wybierz swoją kartę';
         }
@@ -1847,8 +1843,7 @@ export class DutchUI {
     };
 
     const myCustomNick = roomMeta.playerNames?.[me];
-    this.el.playerZoneName.textContent = myCustomNick ? `${myCustomNick} (Ty)` : 'Ty';
-    this.el.playerHostBadge.classList.toggle('hidden', !roomMeta.isHost);
+    this.el.playerZoneName.textContent = myCustomNick || 'Ty';
 
     const turnSeat = Number(state.turn);
     const myTurn = state.phase === 'playing' && turnSeat === me;
@@ -1899,18 +1894,17 @@ export class DutchUI {
     let turnText = '';
     let dutchAlert = false;
     if (state.phase === 'peek') {
-      const readyCount = liveSeats.filter((s) => Boolean(state.peekReady?.[s])).length;
-      turnText = `Podgląd (${readyCount}/${liveSeats.length})`;
+      turnText = 'Start';
     } else if (state.phase === 'round_over') {
-      turnText = 'Koniec rundy';
+      turnText = 'Koniec';
     } else if (state.subphase === 'final_burn') {
-      turnText = 'Ostatni zrzut!';
+      turnText = 'Zrzut par!';
       dutchAlert = true;
     } else if (callerSeat > 0) {
-      turnText = myTurn ? 'Twoja ostatnia tura!' : `Ostatnia: ${getName(turnSeat)}`;
+      turnText = myTurn ? 'Ostatnia tura!' : `Ostatnia: ${getName(turnSeat)}`;
       dutchAlert = true;
     } else {
-      turnText = myTurn ? 'Twoja tura' : `Tura: ${getName(turnSeat)}`;
+      turnText = myTurn ? 'Twoja tura' : getName(turnSeat);
     }
 
     this.renderScoreboardPills(scorePills, turnText, dutchAlert);
@@ -1947,17 +1941,10 @@ export class DutchUI {
       nameSpan.textContent = getName(oppSeat);
       title.append(dot, nameSpan);
 
-      if (oppSeat === roomMeta.hostSeat) {
-        const hTag = document.createElement('span');
-        hTag.className = 'pill-tag pill-host';
-        hTag.textContent = '👑';
-        title.appendChild(hTag);
-      }
-
       if (state.phase === 'peek' && state.peekReady?.[oppSeat]) {
         const rTag = document.createElement('span');
         rTag.className = 'pill-tag pill-ready';
-        rTag.textContent = 'Gotowy ✓';
+        rTag.textContent = '✓';
         title.appendChild(rTag);
       } else if (!presentSet.has(oppSeat)) {
         const offTag = document.createElement('span');
@@ -2012,16 +1999,17 @@ export class DutchUI {
 
       if (amReady) {
         const readyCount = liveSeats.filter((s) => Boolean(state.peekReady?.[s])).length;
-        this.el.stageCalloutTitle.textContent = `Czekanie na graczy (${readyCount}/${liveSeats.length})…`;
+        this.el.stageCalloutTitle.textContent = `Czekanie (${readyCount}/${liveSeats.length})…`;
       } else if (myPeeked.length < needed) {
         const rem = needed - myPeeked.length;
-        this.el.stageCalloutTitle.textContent = `Odkryj ${rem} ${rem === 1 ? 'kartę' : 'karty'} na start`;
+        this.el.stageCalloutTitle.textContent =
+          rem === 1 ? 'Odkryj 1 kartę' : `Odkryj ${rem} karty`;
       } else {
-        this.el.stageCalloutTitle.textContent = 'Zapamiętaj karty';
+        this.el.stageCalloutTitle.textContent = 'Gotowe?';
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'btn btn-gold btn-sm';
-        btn.textContent = 'Gotowy!';
+        btn.textContent = 'Graj';
         btn.addEventListener('click', () => this.handlers.onFinishInitialPeek());
         this.el.stageCalloutActions.appendChild(btn);
       }
@@ -2033,13 +2021,13 @@ export class DutchUI {
       const voted = Boolean(state.finalBurnReady?.[me]);
       if (voted) {
         const readyCount = liveSeats.filter((s) => Boolean(state.finalBurnReady?.[s])).length;
-        this.el.stageCalloutTitle.textContent = `Odsłanianie kart (${readyCount}/${liveSeats.length})…`;
+        this.el.stageCalloutTitle.textContent = `Czekanie (${readyCount}/${liveSeats.length})…`;
       } else {
-        this.el.stageCalloutTitle.textContent = 'Ostatnia chwila na zrzut par';
+        this.el.stageCalloutTitle.textContent = 'Zrzut par';
         const doneBtn = document.createElement('button');
         doneBtn.type = 'button';
         doneBtn.className = 'btn btn-gold btn-sm';
-        doneBtn.textContent = 'Odkryj karty';
+        doneBtn.textContent = 'Koniec';
         doneBtn.addEventListener('click', () => this.handlers.onFinishFinalBurn());
         this.el.stageCalloutActions.appendChild(doneBtn);
       }
@@ -2049,7 +2037,7 @@ export class DutchUI {
     if (myTurn) {
       if (state.subphase === 'power_queen') {
         this.el.stageCallout.classList.remove('hidden');
-        this.el.stageCalloutTitle.textContent = 'Możesz podejrzeć jedną kartę';
+        this.el.stageCalloutTitle.textContent = 'Podejrzyj kartę';
         const skip = document.createElement('button');
         skip.type = 'button';
         skip.className = 'btn btn-ghost btn-sm';
@@ -2062,13 +2050,7 @@ export class DutchUI {
       if (state.subphase === 'power_jack') {
         this.el.stageCallout.classList.remove('hidden');
         const pick = localUi.jackFirstPick;
-        if (!pick) {
-          this.el.stageCalloutTitle.textContent = 'Wybierz dwie karty do zamiany';
-        } else if (pick.seat === me) {
-          this.el.stageCalloutTitle.textContent = 'Wybierz kartę innego gracza';
-        } else {
-          this.el.stageCalloutTitle.textContent = 'Wybierz drugą kartę innego gracza';
-        }
+        this.el.stageCalloutTitle.textContent = !pick ? 'Zamień 2 karty' : 'Wybierz 2. kartę';
         const skip = document.createElement('button');
         skip.type = 'button';
         skip.className = 'btn btn-ghost btn-sm';
@@ -2321,24 +2303,31 @@ export class DutchUI {
   /* =====================================================
      Start Menu, Online Entry, Waiting Room & End Modals
      ===================================================== */
-  updateBestScoreDisplay(bestPts, diffLabel, cardCount) {
+  updateBestScoreDisplay(bestPts) {
     if (bestPts !== null && bestPts !== undefined) {
-      this.el.bestScoreLabel.textContent = `Rekord (${diffLabel}, ${cardCount} kart): ${bestPts} pkt`;
+      this.el.bestScoreLabel.textContent = `Rekord: ${bestPts} pkt`;
     } else {
       this.el.bestScoreLabel.textContent = '';
     }
   }
 
-  setStartSubpanel(mode = 'mode') {
-    const showBot = mode === 'bot';
-    this.el.menuMode.classList.toggle('hidden', showBot);
-    this.el.menuBot.classList.toggle('hidden', !showBot);
+  setStartSubpanel(mode = 'bot') {
+    const showOnline = mode === 'online';
+    this.el.menuBot?.classList.toggle('hidden', showOnline);
+    this.el.menuOnline?.classList.toggle('hidden', !showOnline);
+    this.el.tabModeBot?.classList.toggle('selected', !showOnline);
+    this.el.tabModeOnline?.classList.toggle('selected', showOnline);
+    this.el.tabModeBot?.setAttribute('aria-selected', showOnline ? 'false' : 'true');
+    this.el.tabModeOnline?.setAttribute('aria-selected', showOnline ? 'true' : 'false');
+    if (!showOnline && this.el.lobbyStatus) {
+      this.el.lobbyStatus.classList.add('hidden');
+      this.el.lobbyStatus.textContent = '';
+    }
   }
 
-  showStartModal(subpanel = 'mode') {
+  showStartModal(subpanel = 'bot') {
     this.setStartSubpanel(subpanel);
     this.el.startOverlay.classList.remove('hidden');
-    this.el.onlineEntryOverlay.classList.add('hidden');
     this.el.roomWaitingOverlay.classList.add('hidden');
     this.el.endOverlay.classList.add('hidden');
     this.el.rulesOverlay.classList.add('hidden');
@@ -2350,18 +2339,22 @@ export class DutchUI {
 
   setOnlineEntryModal({ open, needsConfig = false, status = '' }) {
     if (!open) {
-      this.el.onlineEntryOverlay.classList.add('hidden');
+      if (this.el.lobbyStatus) {
+        this.el.lobbyStatus.classList.add('hidden');
+        this.el.lobbyStatus.textContent = '';
+      }
       return;
     }
-    this.el.startOverlay.classList.add('hidden');
     this.el.roomWaitingOverlay.classList.add('hidden');
-    this.el.onlineEntryOverlay.classList.remove('hidden');
-    if (status) {
-      this.el.lobbyStatus.textContent = status;
+    this.el.endOverlay.classList.add('hidden');
+    this.setStartSubpanel('online');
+    this.el.startOverlay.classList.remove('hidden');
+
+    if (this.el.lobbyStatus) {
+      this.el.lobbyStatus.textContent = status || '';
+      this.el.lobbyStatus.classList.toggle('hidden', !status);
     }
-    if (needsConfig) {
-      this.el.firebaseSetupBox.classList.remove('hidden');
-    }
+    this.el.firebaseSetupBox?.classList.toggle('hidden', !needsConfig);
   }
 
   renderWaitingRoom(roomMeta) {
@@ -2371,13 +2364,11 @@ export class DutchUI {
     }
 
     this.el.startOverlay.classList.add('hidden');
-    this.el.onlineEntryOverlay.classList.add('hidden');
     this.el.endOverlay.classList.add('hidden');
     this.el.roomWaitingOverlay.classList.remove('hidden');
 
     this.el.waitingRoomCode.textContent = roomMeta.room || '----';
     const present = roomMeta.presentSeats || [];
-    this.el.waitingCountBadge.textContent = `${present.length} / ${MAX_PLAYERS}`;
 
     // 4-slot player roster
     this.el.waitingPlayersList.innerHTML = '';
@@ -2397,19 +2388,18 @@ export class DutchUI {
         dot.className = `dot dot-${c === 'red' ? 'player' : c}`;
         const nm = document.createElement('span');
         nm.className = 'waiting-seat-name';
-        const rawName = roomMeta.playerNames?.[s] || `Gracz ${s}`;
-        nm.textContent = s === roomMeta.me ? `${rawName} (Ty)` : rawName;
+        nm.textContent = roomMeta.playerNames?.[s] || `Gracz ${s}`;
         left.append(dot, nm);
         card.appendChild(left);
 
         if (s === roomMeta.hostSeat) {
           const badge = document.createElement('span');
           badge.className = 'pill-tag pill-host';
-          badge.textContent = '👑 Host';
+          badge.textContent = 'Host';
           card.appendChild(badge);
         }
       } else {
-        card.textContent = `Miejsce ${s} — wolne…`;
+        card.textContent = 'Wolne';
       }
 
       this.el.waitingPlayersList.appendChild(card);
@@ -2418,9 +2408,6 @@ export class DutchUI {
     // Room settings sync
     const cfg = roomMeta.settings || { cardCount: 4, chaosMode: false, matchFormat: 'single' };
     this.el.waitingSettingsBox.classList.toggle('is-readonly', !roomMeta.isHost);
-    this.el.waitingHostHint.textContent = roomMeta.isHost
-      ? 'Ty wybierasz zasady stołu'
-      : 'Ustawienia wybiera host';
 
     document.querySelectorAll('#room-count-grid .diff-btn').forEach((btn) => {
       btn.classList.toggle('selected', Number(btn.dataset.count) === Number(cfg.cardCount));
@@ -2433,15 +2420,14 @@ export class DutchUI {
       btn.classList.toggle('selected', btn.dataset.format === cfg.matchFormat);
     });
 
-    // Host start button vs Guest waiting note
     if (roomMeta.isHost) {
       this.el.btnHostStart.classList.remove('hidden');
       this.el.waitingGuestNote.classList.add('hidden');
       const enough = present.length >= MIN_PLAYERS;
       this.el.btnHostStart.disabled = !enough;
       this.el.btnHostStart.textContent = enough
-        ? `Rozpocznij grę! (${present.length} graczy)`
-        : 'Czekanie na min. 2. gracza…';
+        ? `Start (${present.length})`
+        : `Czekanie (${present.length}/4)…`;
     } else {
       this.el.btnHostStart.classList.add('hidden');
       this.el.waitingGuestNote.classList.remove('hidden');
@@ -2456,10 +2442,14 @@ export class DutchUI {
     this.el.rulesOverlay.classList.add('hidden');
   }
 
+  setEndSubtitle(text = '') {
+    this.el.endSubtitle.textContent = text;
+    this.el.endSubtitle.classList.toggle('hidden', !text);
+  }
+
   showEndModal(game, bestPts) {
     const res = game.lastRoundResult;
     if (!res) return;
-    const diffCfg = BOT_CONFIGS[game.difficulty] || BOT_CONFIGS.medium;
 
     this.el.btnReturnRoomLobby.classList.add('hidden');
     this.el.btnNextRound.disabled = false;
@@ -2472,40 +2462,37 @@ export class DutchUI {
       if (finalWinner === 'player') {
         this.el.endEmoji.textContent = '♛';
         this.el.endTitle.textContent = 'Wygrałeś mecz!';
-        this.el.endSubtitle.textContent = `Wynik końcowy: ${res.matchScores.player} : ${res.matchScores.bot} pkt`;
+        this.setEndSubtitle(`${res.matchScores.player} : ${res.matchScores.bot} pkt`);
         this.launchConfetti();
       } else if (finalWinner === 'bot') {
         this.el.endEmoji.textContent = '♠';
-        this.el.endTitle.textContent = 'Bot wygrywa mecz!';
-        this.el.endSubtitle.textContent = `Wynik końcowy: ${res.matchScores.player} : ${res.matchScores.bot} pkt`;
+        this.el.endTitle.textContent = 'Bot wygrał mecz';
+        this.setEndSubtitle(`${res.matchScores.player} : ${res.matchScores.bot} pkt`);
       } else {
         this.el.endEmoji.textContent = '♦';
-        this.el.endTitle.textContent = 'Remis w meczu!';
-        this.el.endSubtitle.textContent = `Po ${res.matchScores.player} pkt.`;
+        this.el.endTitle.textContent = 'Remis!';
+        this.setEndSubtitle('');
       }
     } else {
       if (res.roundWinner === 'player') {
         this.el.endEmoji.textContent = '♛';
-        this.el.endTitle.textContent = isMatch ? `Runda ${res.roundNumber} dla Ciebie!` : 'Wygrałeś!';
-        let note = `Pokonałeś bota (${diffCfg.label}).`;
+        this.el.endTitle.textContent = isMatch ? `Runda ${res.roundNumber} wygrana` : 'Wygrałeś!';
+        let note = '';
         if (res.endReason === 'empty_hand' && res.actor === 'player') {
-          note = 'Pozbyłeś się wszystkich kart — 0 pkt!';
+          note = '0 kart!';
         } else if (res.failedDutchSide === 'bot') {
-          note = 'Przebiłeś wywołanie DUTCH bota!';
+          note = 'Przebity DUTCH bota!';
         }
-        this.el.endSubtitle.textContent = note;
+        this.setEndSubtitle(note);
         if (!isMatch) this.launchConfetti();
       } else if (res.roundWinner === 'bot') {
         this.el.endEmoji.textContent = '♠';
-        this.el.endTitle.textContent = isMatch ? `Runda ${res.roundNumber} dla bota` : 'Bot wygrał!';
-        this.el.endSubtitle.textContent =
-          res.failedDutchSide === 'player'
-            ? 'Bot miał mniej punktów po Twoim DUTCH.'
-            : `Bot (${diffCfg.label}) miał mniej punktów.`;
+        this.el.endTitle.textContent = isMatch ? `Runda ${res.roundNumber} dla bota` : 'Bot wygrał';
+        this.setEndSubtitle('');
       } else {
         this.el.endEmoji.textContent = '♦';
         this.el.endTitle.textContent = 'Remis!';
-        this.el.endSubtitle.textContent = `Oboje macie po ${res.playerAdded} pkt.`;
+        this.setEndSubtitle('');
       }
     }
 
@@ -2513,14 +2500,14 @@ export class DutchUI {
     this.el.revealSummary.appendChild(this.buildRevealRow('Ty', game.slots.player));
     this.el.revealSummary.appendChild(this.buildRevealRow('Bot', game.slots.bot));
 
-    this.el.statPLabel.textContent = res.playerPenalty > 0 ? 'Twoje pkt (+5 kara)' : 'Twoje punkty';
+    this.el.statPLabel.textContent = res.playerPenalty > 0 ? 'Ty (+5)' : 'Ty';
     this.el.statPPts.textContent = `${res.playerAdded} pkt`;
-    this.el.statBLabel.textContent = res.botPenalty > 0 ? 'Punkty bota (+5 kara)' : 'Punkty bota';
+    this.el.statBLabel.textContent = res.botPenalty > 0 ? 'Bot (+5)' : 'Bot';
     this.el.statBPts.textContent = `${res.botAdded} pkt`;
     this.el.statBurns.textContent = `${game.stats.playerBurns} / ${game.stats.playerPenalties}`;
 
     if (isMatch) {
-      this.el.statMatchLabel.textContent = `Suma (do ${MATCH_TARGET_POINTS})`;
+      this.el.statMatchLabel.textContent = 'Mecz';
       this.el.statMatch.textContent = `${res.matchScores.player} : ${res.matchScores.bot}`;
     } else {
       this.el.statMatchLabel.textContent = 'Rekord';
@@ -2529,7 +2516,7 @@ export class DutchUI {
     }
 
     this.el.btnNextRound.textContent =
-      isMatch && !res.matchOver ? `Runda ${res.roundNumber + 1}` : 'Zagraj ponownie';
+      isMatch && !res.matchOver ? `Runda ${res.roundNumber + 1}` : 'Jeszcze raz';
 
     this.el.endOverlay.classList.remove('hidden');
   }
@@ -2551,35 +2538,28 @@ export class DutchUI {
 
     if (iWon) {
       this.el.endEmoji.textContent = '♛';
-      this.el.endTitle.textContent =
-        isTie
-          ? 'Wspólne zwycięstwo!'
-          : isMatch && res.matchOver
-            ? 'Wygrałeś mecz!'
-            : isMatch
-              ? `Runda ${res.roundNumber} dla Ciebie!`
-              : 'Wygrałeś rozdanie!';
+      this.el.endTitle.textContent = isTie
+        ? 'Remis na 1. miejscu!'
+        : isMatch && res.matchOver
+          ? 'Wygrałeś mecz!'
+          : 'Wygrałeś!';
       this.launchConfetti();
     } else {
       const winnerNames = winners.map((s) => roomMeta.playerNames?.[s] || `Gracz ${s}`).join(', ');
       this.el.endEmoji.textContent = '♠';
-      this.el.endTitle.textContent =
-        isMatch && res.matchOver ? `Mecz wygrywa ${winnerNames}!` : `Wygrywa ${winnerNames}!`;
+      this.el.endTitle.textContent = `Wygrywa ${winnerNames}`;
     }
 
     if (res.endReason === 'opponent_left') {
-      this.el.endSubtitle.textContent = 'Pozostali gracze opuścili pokój.';
+      this.setEndSubtitle('Gracze opuścili pokój.');
     } else if (res.endReason === 'empty_hand') {
-      this.el.endSubtitle.textContent = `${getName(res.actorSeat)} pozbył(a) się wszystkich kart (0 pkt)!`;
+      this.setEndSubtitle(`${getName(res.actorSeat)} — 0 kart!`);
     } else if (res.failedDutchSeat) {
-      this.el.endSubtitle.textContent = `Przebito wywołanie DUTCH gracza: ${getName(res.failedDutchSeat)}!`;
+      this.setEndSubtitle(`Przebity DUTCH (${getName(res.failedDutchSeat)})`);
     } else {
-      this.el.endSubtitle.textContent = isMatch
-        ? `Runda ${res.roundNumber} · Mecz do ${MATCH_TARGET_POINTS} pkt`
-        : `Rozdanie na ${seats.length} graczy`;
+      this.setEndSubtitle('');
     }
 
-    // Ranked reveal standings (sorted by round points, or match score when matchOver)
     const sortedSeats = [...seats].sort((a, b) => {
       if (isMatch && res.matchOver) {
         return (Number(res.matchScores?.[a]) || 0) - (Number(res.matchScores?.[b]) || 0);
@@ -2611,28 +2591,26 @@ export class DutchUI {
     const myAdded = Number(res.addedPoints?.[me]) || 0;
     const myStats = state.stats?.[me] || { burns: 0, penalties: 0 };
 
-    this.el.statPLabel.textContent = 'Twoje miejsce';
+    this.el.statPLabel.textContent = 'Miejsce';
     this.el.statPPts.textContent = `${myRank}. / ${seats.length}`;
-    this.el.statBLabel.textContent = 'Twoje punkty';
+    this.el.statBLabel.textContent = 'Punkty';
     this.el.statBPts.textContent = `${myAdded} pkt`;
     this.el.statBurns.textContent = `${Number(myStats.burns) || 0} / ${Number(myStats.penalties) || 0}`;
-    this.el.statMatchLabel.textContent = isMatch ? `Suma (do ${MATCH_TARGET_POINTS})` : 'Pokój';
+    this.el.statMatchLabel.textContent = isMatch ? 'Suma' : 'Pokój';
     this.el.statMatch.textContent = isMatch
       ? `${Number(res.matchScores?.[me]) || 0} pkt`
       : roomMeta.room || '—';
 
-    this.el.btnBackMenu.textContent = 'Opuść pokój';
+    this.el.btnBackMenu.textContent = 'Wyjdź';
 
     if (roomMeta.isHost) {
       this.el.btnNextRound.disabled = false;
       this.el.btnNextRound.textContent =
-        isMatch && !res.matchOver
-          ? `Rozdaj rundę ${res.roundNumber + 1}!`
-          : 'Zagrajcie jeszcze raz!';
+        isMatch && !res.matchOver ? `Runda ${res.roundNumber + 1}` : 'Jeszcze raz';
       this.el.btnReturnRoomLobby.classList.remove('hidden');
     } else {
       this.el.btnNextRound.disabled = true;
-      this.el.btnNextRound.textContent = 'Czekanie na decyzję hosta…';
+      this.el.btnNextRound.textContent = 'Czekanie na hosta…';
       this.el.btnReturnRoomLobby.classList.add('hidden');
     }
 

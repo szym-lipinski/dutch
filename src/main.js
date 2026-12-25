@@ -1,14 +1,14 @@
-import { sound } from './audio.js?v=8';
-import { BOT_CONFIGS, DutchBot } from './bot.js?v=8';
-import { ChatUI } from './chat.js?v=8';
-import { ALLOWED_CARD_COUNTS, DutchGame } from './game.js?v=8';
+import { sound } from './audio.js?v=9';
+import { BOT_CONFIGS, DutchBot } from './bot.js?v=9';
+import { ChatUI } from './chat.js?v=9';
+import { ALLOWED_CARD_COUNTS, DutchGame } from './game.js?v=9';
 import {
   cardFromId,
   DutchOnlineController,
   saveFirebaseConfigOverride,
   toArr,
-} from './online.js?v=8';
-import { DutchUI } from './ui.js?v=8';
+} from './online.js?v=9';
+import { DutchUI } from './ui.js?v=9';
 
 const POST_MOVE_BURN_WINDOW_MS = 2300;
 const FINAL_BURN_WINDOW_MS = 3800;
@@ -90,7 +90,7 @@ class DutchApp {
     });
     this.bot.initRoundMemory(this.game);
     this.ui.render(this.game);
-    this.ui.showStartModal('mode');
+    this.ui.showStartModal('bot');
 
     this.checkUrlRoomInvite();
   }
@@ -103,9 +103,7 @@ class DutchApp {
         if (this.ui.el.lobbyCodeInput) {
           this.ui.el.lobbyCodeInput.value = roomCode;
         }
-        this.online.openEntryModal(
-          `Zaproszenie do pokoju ${roomCode} — wpisz swój nick i kliknij „Dołącz”!`
-        );
+        this.online.openEntryModal();
       }
     } catch {
       // Ignore URL parsing errors
@@ -153,18 +151,10 @@ class DutchApp {
   }
 
   refreshBestScoreLabel() {
-    const diffCfg = BOT_CONFIGS[this.difficulty] || BOT_CONFIGS.medium;
-    this.ui.updateBestScoreDisplay(
-      this.getBestScore(this.difficulty, this.cardCount),
-      diffCfg.label,
-      this.cardCount
-    );
+    this.ui.updateBestScoreDisplay(this.getBestScore(this.difficulty, this.cardCount));
   }
 
   syncNicknameInputs(val) {
-    if (this.ui.el.startNickInput && this.ui.el.startNickInput.value !== val) {
-      this.ui.el.startNickInput.value = val;
-    }
     if (this.ui.el.lobbyNickInput && this.ui.el.lobbyNickInput.value !== val) {
       this.ui.el.lobbyNickInput.value = val;
     }
@@ -215,38 +205,22 @@ class DutchApp {
 
   bindControls() {
     // Nickname synchronization
-    [this.ui.el.startNickInput, this.ui.el.lobbyNickInput].forEach((inp) => {
-      inp?.addEventListener('change', () => this.commitNicknameFromInput(inp));
-      inp?.addEventListener('blur', () => this.commitNicknameFromInput(inp));
-    });
+    this.ui.el.lobbyNickInput?.addEventListener('change', () =>
+      this.commitNicknameFromInput(this.ui.el.lobbyNickInput)
+    );
+    this.ui.el.lobbyNickInput?.addEventListener('blur', () =>
+      this.commitNicknameFromInput(this.ui.el.lobbyNickInput)
+    );
 
-    // Main Start Menu: Bot vs Online Multiplayer (2–4 players)
-    document.getElementById('btn-mode-bot')?.addEventListener('click', () => {
-      this.commitNicknameFromInput(this.ui.el.startNickInput);
+    // Unified Start Menu Tabs: Z botem | Online (2–4)
+    this.ui.el.tabModeBot?.addEventListener('click', () => {
       sound.draw();
       this.ui.setStartSubpanel('bot');
     });
 
-    document.getElementById('btn-bot-back')?.addEventListener('click', () => {
-      sound.hideCards();
-      this.ui.setStartSubpanel('mode');
-    });
-
-    document.getElementById('btn-mode-online')?.addEventListener('click', () => {
-      this.commitNicknameFromInput(this.ui.el.startNickInput);
+    this.ui.el.tabModeOnline?.addEventListener('click', () => {
       sound.draw();
       this.online.openEntryModal();
-    });
-
-    // Online Entry Modal controls
-    document.getElementById('btn-online-back')?.addEventListener('click', () => {
-      this.commitNicknameFromInput(this.ui.el.lobbyNickInput);
-      sound.hideCards();
-      this.ui.showStartModal('mode');
-    });
-
-    document.getElementById('btn-toggle-firebase-cfg')?.addEventListener('click', () => {
-      this.ui.el.firebaseSetupBox?.classList.toggle('hidden');
     });
 
     document.getElementById('btn-save-firebase')?.addEventListener('click', () => {
@@ -256,19 +230,21 @@ class DutchApp {
         this.online.db = null;
         this.online.sdk = null;
         this.ui.el.firebaseSetupBox?.classList.add('hidden');
-        this.ui.el.lobbyStatus.textContent =
-          '✅ Zapisano konfigurację Firebase! Możesz teraz utworzyć pokój lub dołączyć kodem.';
+        this.ui.el.lobbyStatus?.classList.add('hidden');
         sound.burnSuccess();
-      } else {
-        this.ui.el.lobbyStatus.textContent =
-          '⚠️ Wklej pełny obiekt firebaseConfig zawierający apiKey, databaseURL oraz projectId.';
+      } else if (this.ui.el.lobbyStatus) {
+        this.ui.el.lobbyStatus.textContent = 'Niepoprawny obiekt firebaseConfig.';
+        this.ui.el.lobbyStatus.classList.remove('hidden');
         sound.penalty();
       }
     });
 
     document.getElementById('btn-create-room')?.addEventListener('click', async () => {
       this.commitNicknameFromInput(this.ui.el.lobbyNickInput);
-      this.ui.el.lobbyStatus.textContent = 'Tworzenie prywatnego pokoju…';
+      if (this.ui.el.lobbyStatus) {
+        this.ui.el.lobbyStatus.textContent = 'Tworzenie pokoju…';
+        this.ui.el.lobbyStatus.classList.remove('hidden');
+      }
       await this.online.createPrivateRoom({
         cardCount: this.cardCount,
         chaosMode: this.chaosMode,
@@ -280,7 +256,10 @@ class DutchApp {
       e.preventDefault();
       this.commitNicknameFromInput(this.ui.el.lobbyNickInput);
       const code = this.ui.el.lobbyCodeInput?.value || '';
-      this.ui.el.lobbyStatus.textContent = 'Łączenie z pokojem…';
+      if (this.ui.el.lobbyStatus) {
+        this.ui.el.lobbyStatus.textContent = 'Łączenie…';
+        this.ui.el.lobbyStatus.classList.remove('hidden');
+      }
       await this.online.joinPrivateRoom(code);
     });
 
@@ -473,7 +452,7 @@ class DutchApp {
         return;
       }
       this.refreshBestScoreLabel();
-      this.ui.showStartModal('mode');
+      this.ui.showStartModal('bot');
     });
 
     window.addEventListener('keydown', (e) => this.handleKeyDown(e));
@@ -529,7 +508,7 @@ class DutchApp {
 
     this.ui.render(this.game);
     this.refreshBestScoreLabel();
-    this.ui.showStartModal('mode');
+    this.ui.showStartModal('online');
   }
 
   handleOnlineStateSnapshot(state) {
@@ -593,24 +572,18 @@ class DutchApp {
         this.ui.hideEndModal();
         sound.deal();
         const starter = Number(state.starterSeat) || Number(state.turn);
-        const starterText =
+        this.ui.showToast(
           starter === roomMeta.me
-            ? 'Ty zaczynasz!'
-            : `Zaczyna ${this.online.getDisplayName(starter)}!`;
-        this.ui.showToast(`🎲 Wylosowano: ${starterText}`, 2800);
+            ? 'Ty zaczynasz'
+            : `Zaczyna: ${this.online.getDisplayName(starter)}`,
+          2400
+        );
         this.ui.animateInitialDealOnline(state, roomMeta, () => this.renderOnlineNow());
         break;
       }
 
       case 'peek_done': {
         sound.hideCards();
-        const starter = Number(state.turn);
-        this.ui.showToast(
-          starter === roomMeta.me
-            ? '🎲 Twoja pierwsza tura!'
-            : `🎲 Pierwsza tura: ${this.online.getDisplayName(starter)}`,
-          2400
-        );
         this.renderOnlineNow();
         break;
       }
@@ -2266,10 +2239,7 @@ class DutchApp {
       return;
     }
 
-    if (
-      !this.ui.el.onlineEntryOverlay.classList.contains('hidden') ||
-      !this.ui.el.roomWaitingOverlay.classList.contains('hidden')
-    ) {
+    if (!this.ui.el.roomWaitingOverlay.classList.contains('hidden')) {
       if (e.key === 'Enter' && this.online.active && !this.chat.isOpen()) {
         e.preventDefault();
         this.chat.open();

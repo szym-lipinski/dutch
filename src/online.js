@@ -1,11 +1,11 @@
-import { firebaseConfig, isFirebaseConfigured } from './firebase-config.js?v=8';
+import { firebaseConfig, isFirebaseConfigured } from './firebase-config.js?v=9';
 import {
   ALLOWED_CARD_COUNTS,
   createDeck,
   FAILED_DUTCH_PENALTY,
   MATCH_TARGET_POINTS,
   shuffle,
-} from './game.js?v=8';
+} from './game.js?v=9';
 
 const FIREBASE_APP_URL = 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
 const FIREBASE_DB_URL = 'https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js';
@@ -492,9 +492,7 @@ export class DutchOnlineController {
       needsConfig,
       status:
         status ||
-        (needsConfig
-          ? 'Wklej konfigurację swojego projektu Firebase poniżej, aby włączyć pokoje online (2–4 graczy).'
-          : 'Utwórz prywatny pokój jako host albo wpisz 4-znakowy kod od znajomego.'),
+        (needsConfig ? 'Wklej konfigurację Firebase poniżej.' : ''),
     });
   }
 
